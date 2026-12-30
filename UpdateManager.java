@@ -1,0 +1,290 @@
+package com.npro.zhkhdub;
+import android.app.*;import android.content.*;import android.graphics.*;import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;import android.os.*;import android.provider.Settings;import android.view.*;import android.widget.*;
+import org.json.*;import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;import java.util.*;
+
+// Realtime in-app update: check on launch (throttled) + manual CHECK UPDATE
+// (bypasses throttle/snooze/skip) -> popup -> download in app with progress
+// -> install via FileProvider content URI. No popup when already latest.
+public class UpdateManager {
+ public interface Host{void log(String s);void toast(String s);boolean busy();}
+ public static final int CURRENT_CODE=12;
+ public static final String CURRENT_NAME="3.0";
+ public static final String DEFAULT_VERSION_URL=
+  "https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json";
+ public static final String RELEASES_URL=
+  "https://api.github.com/repos/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/latest";
+ static final long AUTO_THROTTLE_MS=6L*60*60*1000;   // auto-check at most every 6h
+ static final long LATER_SNOOZE_MS=24L*60*60*1000;   // Later = remind in 24h
+ final Activity act;final SharedPreferences prefs;final Host host;
+ volatile boolean downloading=false,cancelDownload=false,checking=false;
+ File pendingApk=null;boolean awaitingInstallPermission=false;
+
+ static class Info{int code=0;String name="",url="",changelog="",sha256="";long size=0;boolean force=false;
+  String key(){return code>0?("c"+code):("v"+name);}}
+
+ public UpdateManager(Activity a,SharedPreferences p,Host h){act=a;prefs=p;host=h;}
+ int dp(int v){return (int)(v*act.getResources().getDisplayMetrics().density);}
+ String updateUrl(){String u=prefs.getString("update_url","").trim();return u.isEmpty()?DEFAULT_VERSION_URL:u;}
+ boolean usingDefault(){return prefs.getString("update_url","").trim().isEmpty();}
+
+ public void checkOnLaunch(){
+  long last=prefs.getLong("update_last_check",0);
+  if(System.currentTimeMillis()-last<AUTO_THROTTLE_MS){host.log("Update: auto-check throttled (manual CHECK UPDATE bypasses).");return;}
+  check(false);
+ }
+ public void check(final boolean manual){
+  if(checking){if(manual)host.toast("Checking update…");return;}
+  checking=true;
+  prefs.edit().putLong("update_last_check",System.currentTimeMillis()).apply();
+  if(manual)host.log("Update: checking "+updateUrl());
+  new Thread(()->{
+   Info info=null;String err=null;
+   try{info=fetchVersionJson(updateUrl());}
+   catch(Exception e){err=shortMsg(e);}
+   if(info==null&&usingDefault()){
+    try{info=fetchLatestRelease();if(info!=null)err=null;}
+    catch(Exception e){if(err==null)err=shortMsg(e);}
+   }
+   final Info fi=info;final String fe=err;
+   act.runOnUiThread(()->{checking=false;onResult(fi,fe,manual);});
+  }).start();
+ }
+ void onResult(Info info,String err,boolean manual){
+  if(info==null){
+   host.log("Update check failed: "+(err==null?"no update info":err));
+   if(manual)host.toast("Update check failed bro — check internet / update URL.");
+   return;
+  }
+  if(!isNewer(info)){
+   host.log("Update: up to date (v"+CURRENT_NAME+" is latest published v"+info.name+").");
+   if(manual)host.toast("✅ Up to date — v"+CURRENT_NAME+" is latest.");
+   return; // no popup when latest
+  }
+  if(!manual){
+   if(info.key().equals(prefs.getString("update_skipped",""))){host.log("Update v"+info.name+" skipped by you.");return;}
+   if(System.currentTimeMillis()<prefs.getLong("update_snooze_until",0)
+      &&info.key().equals(prefs.getString("update_snooze_key",""))){host.log("Update v"+info.name+" snoozed (Later).");return;}
+   if(host.busy()){host.log("Update v"+info.name+" available — popup after job (or tap CHECK UPDATE).");return;}
+  }
+  showPopup(info);
+ }
+ boolean isNewer(Info i){
+  if(i.code>0)return i.code>CURRENT_CODE;
+  return compareSemver(i.name,CURRENT_NAME)>0;
+ }
+ static int compareSemver(String a,String b){
+  int[] x=parseVer(a),y=parseVer(b);
+  for(int k=0;k<3;k++)if(x[k]!=y[k])return x[k]<y[k]?-1:1;
+  return 0;
+ }
+ static int[] parseVer(String s){
+  int[] out={0,0,0};if(s==null)return out;
+  String t=s.trim().replaceFirst("^[vV]","").split("[-+ ]")[0];
+  String[] p=t.split("\\.");
+  for(int k=0;k<Math.min(3,p.length);k++){try{out[k]=Integer.parseInt(p[k].replaceAll("[^0-9]",""));}catch(Exception ignored){}}
+  return out;
+ }
+ static String shortMsg(Exception e){String m=e.getMessage();return m==null?e.getClass().getSimpleName():m;}
+
+ String httpGet(String url)throws Exception{
+  String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis(); // realtime, no cache
+  HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
+  c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
+  c.setRequestProperty("User-Agent","NPRO-Dub/"+CURRENT_NAME+" Android");
+  c.setRequestProperty("Accept","application/json");
+  c.setRequestProperty("Cache-Control","no-cache");
+  int code=c.getResponseCode();
+  if(code!=200)throw new IOException("HTTP "+code+" from update server");
+  try(InputStream in=c.getInputStream();ByteArrayOutputStream o=new ByteArrayOutputStream()){
+   byte[] buf=new byte[8192];int n;while((n=in.read(buf))>0)o.write(buf,0,n);
+   return o.toString("UTF-8");
+  }finally{c.disconnect();}
+ }
+ Info fetchVersionJson(String url)throws Exception{
+  JSONObject j=new JSONObject(httpGet(url));
+  Info i=new Info();
+  i.code=j.optInt("versionCode",j.optInt("version_code",0));
+  i.name=j.optString("versionName",j.optString("version","")).trim().replaceFirst("^[vV]","");
+  i.url=j.optString("apkUrl",j.optString("downloadUrl",j.optString("url",""))).trim();
+  i.changelog=j.optString("changelog",j.optString("notes","")).trim();
+  i.size=j.optLong("apkSize",j.optLong("size",0));
+  i.sha256=j.optString("sha256","").trim().toLowerCase(Locale.US);
+  i.force=j.optBoolean("forceUpdate",j.optBoolean("force",false));
+  if(i.name.isEmpty()||i.url.isEmpty())throw new IOException("version.json missing version/apkUrl");
+  return i;
+ }
+ Info fetchLatestRelease()throws Exception{
+  JSONObject j=new JSONObject(httpGet(RELEASES_URL));
+  Info i=new Info();
+  i.name=j.optString("tag_name","").trim().replaceFirst("^[vV]","");
+  i.changelog=j.optString("body","").trim();
+  JSONArray assets=j.optJSONArray("assets");
+  if(assets!=null)for(int k=0;k<assets.length();k++){
+   JSONObject a=assets.getJSONObject(k);
+   String n=a.optString("name","");
+   if(n.toLowerCase(Locale.US).endsWith(".apk")){
+    i.url=a.optString("browser_download_url","");i.size=a.optLong("size",0);break;
+   }
+  }
+  if(i.name.isEmpty()||i.url.isEmpty())throw new IOException("latest GitHub Release has no APK asset");
+  return i;
+ }
+
+ GradientDrawable gd(int c,int r,int stroke){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(r));if(stroke!=0)g.setStroke(dp(1),stroke);return g;}
+ TextView tv(String s,int sz,int c,boolean b){TextView t=new TextView(act);t.setText(s);t.setTextSize(sz);t.setTextColor(c);if(b)t.setTypeface(Typeface.DEFAULT_BOLD);return t;}
+ Button btn(String s,boolean red){
+  Button b=new Button(act);b.setText(s);b.setTextSize(15);b.setTypeface(Typeface.DEFAULT_BOLD);
+  b.setTextColor(Color.WHITE);b.setAllCaps(false);b.setMinHeight(dp(54));b.setIncludeFontPadding(false);
+  GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+   red?new int[]{0xFFFF3B53,0xFFE0283E}:new int[]{0xFF1D2230,0xFF1D2230});
+  g.setCornerRadius(dp(16));if(!red)g.setStroke(dp(1),0xFF2A3040);b.setBackground(g);
+  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(58));p.setMargins(0,dp(5),0,dp(5));b.setLayoutParams(p);
+  return b;
+ }
+ static String mb(long bytes){return bytes>0?String.format(Locale.US,"%.1f MB",bytes/1048576.0):"size unknown";}
+
+ void showPopup(final Info info){
+  LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);
+  box.setBackground(gd(0xFF141924,20,0xFF2A3040));box.setPadding(dp(20),dp(18),dp(20),dp(14));
+  box.addView(tv("🚀  UPDATE AVAILABLE",20,Color.WHITE,true));
+  box.addView(tv("NPRO Dub  v"+CURRENT_NAME+"  →  v"+info.name,16,0xFFFF3B53,true));
+  box.addView(tv("Download size: "+mb(info.size)+(info.force?"   ·   required update":""),13,0xFF8E9AA8,false));
+  ScrollView sv=new ScrollView(act);
+  TextView cl=tv(info.changelog.isEmpty()?"New version ready bro.":info.changelog,14,0xFFF4F6F8,false);
+  cl.setPadding(0,dp(10),0,dp(10));sv.addView(cl);
+  box.addView(sv,new LinearLayout.LayoutParams(-1,dp(150)));
+  final AlertDialog[] dlg=new AlertDialog[1];
+  Button dl=btn("⬇  DOWNLOAD NOW",true);
+  dl.setOnClickListener(v->{dlg[0].dismiss();download(info);});
+  box.addView(dl);
+  if(!info.force){
+   Button later=btn("Later (remind in 24h)",false);
+   later.setOnClickListener(v->{
+    prefs.edit().putLong("update_snooze_until",System.currentTimeMillis()+LATER_SNOOZE_MS)
+     .putString("update_snooze_key",info.key()).apply();
+    host.log("Update v"+info.name+": Later — remind in 24h.");dlg[0].dismiss();});
+   box.addView(later);
+   Button skip=btn("Skip this version",false);
+   skip.setOnClickListener(v->{
+    prefs.edit().putString("update_skipped",info.key()).apply();
+    host.log("Update v"+info.name+" skipped. CHECK UPDATE still shows it.");dlg[0].dismiss();});
+   box.addView(skip);
+  }
+  dlg[0]=new AlertDialog.Builder(act).setView(box).setCancelable(!info.force).create();
+  if(dlg[0].getWindow()!=null)dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+  dlg[0].show();
+  host.log("Update popup: v"+CURRENT_NAME+" → v"+info.name+" ("+mb(info.size)+")");
+ }
+
+ void download(final Info info){
+  if(downloading)return;downloading=true;cancelDownload=false;
+  LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);
+  box.setBackground(gd(0xFF141924,20,0xFF2A3040));box.setPadding(dp(20),dp(18),dp(20),dp(14));
+  box.addView(tv("⬇  Downloading v"+info.name,18,Color.WHITE,true));
+  final TextView pct=tv("0%",15,0xFF8E9AA8,false);box.addView(pct);
+  final ProgressBar bar=new ProgressBar(act,null,android.R.attr.progressBarStyleHorizontal);
+  bar.setMax(100);box.addView(bar);
+  final AlertDialog[] dlg=new AlertDialog[1];
+  Button cancel=btn("Cancel download",false);
+  cancel.setOnClickListener(v->{cancelDownload=true;});
+  box.addView(cancel);
+  dlg[0]=new AlertDialog.Builder(act).setView(box).setCancelable(false).create();
+  if(dlg[0].getWindow()!=null)dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+  dlg[0].show();
+  new Thread(()->{
+   String err=null;File out=null;
+   try{
+    File dir=new File(act.getCacheDir(),"updates");dir.mkdirs();
+    out=new File(dir,"NPRO-Chinese-Khmer-Dub-v"+info.name+"-ANDROID.apk");
+    File tmp=new File(dir,out.getName()+".part");
+    HttpURLConnection c=openFollow(info.url);
+    long total=c.getContentLengthLong();if(total<=0)total=info.size;
+    MessageDigest md=MessageDigest.getInstance("SHA-256");
+    long done=0;long lastUi=0;
+    try(InputStream in=c.getInputStream();FileOutputStream fo=new FileOutputStream(tmp)){
+     byte[] buf=new byte[65536];int n;
+     while((n=in.read(buf))>0){
+      if(cancelDownload)throw new IOException("cancelled");
+      fo.write(buf,0,n);md.update(buf,0,n);done+=n;
+      long now=System.currentTimeMillis();
+      if(now-lastUi>200){lastUi=now;final long d=done,t=total;
+       act.runOnUiThread(()->{int p=t>0?(int)(d*100/t):0;bar.setProgress(p);
+        pct.setText(p+"%  ·  "+mb(d)+(t>0?" / "+mb(t):""));});}
+     }
+    }finally{c.disconnect();}
+    if(done<1024*1024){tmp.delete();throw new IOException("downloaded file too small ("+done+" bytes)");}
+    if(info.size>0&&done!=info.size){tmp.delete();throw new IOException("size mismatch "+done+" vs "+info.size);}
+    if(!info.sha256.isEmpty()){
+     StringBuilder sb=new StringBuilder();
+     for(byte b:md.digest())sb.append(String.format(Locale.US,"%02x",b));
+     if(!sb.toString().equals(info.sha256)){tmp.delete();throw new IOException("SHA-256 mismatch — download blocked");}
+    }
+    if(out.exists())out.delete();
+    if(!tmp.renameTo(out))throw new IOException("cannot save APK");
+   }catch(Exception e){err=shortMsg(e);}
+   final File fOut=out;final String fErr=err;
+   act.runOnUiThread(()->{
+    downloading=false;dlg[0].dismiss();
+    if(fErr!=null||fOut==null||!fOut.exists()){
+     host.log("Update download failed: "+fErr);
+     if(!"cancelled".equals(fErr))host.toast("Download failed bro: "+fErr);
+     return;
+    }
+    pendingApk=fOut;
+    host.log("Update downloaded: "+fOut.getName()+" ("+mb(fOut.length())+") — opening installer.");
+    installPending();
+   });
+  }).start();
+ }
+ HttpURLConnection openFollow(String url)throws Exception{
+  String u=url;
+  for(int hop=0;hop<6;hop++){
+   HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
+   c.setConnectTimeout(20000);c.setReadTimeout(30000);c.setInstanceFollowRedirects(false);
+   c.setRequestProperty("User-Agent","NPRO-Dub/"+CURRENT_NAME+" Android");
+   int code=c.getResponseCode();
+   if(code==301||code==302||code==303||code==307||code==308){
+    String loc=c.getHeaderField("Location");c.disconnect();
+    if(loc==null)throw new IOException("redirect without location");
+    u=new URL(new URL(u),loc).toString();continue;
+   }
+   if(code!=200){c.disconnect();throw new IOException("HTTP "+code+" downloading APK");}
+   return c;
+  }
+  throw new IOException("too many redirects");
+ }
+ public void onResume(){
+  if(awaitingInstallPermission&&pendingApk!=null&&pendingApk.exists()
+     &&Build.VERSION.SDK_INT>=26&&act.getPackageManager().canRequestPackageInstalls()){
+   awaitingInstallPermission=false;installPending();
+  }
+ }
+ void installPending(){
+  if(pendingApk==null||!pendingApk.exists()){host.toast("APK file missing — download again bro.");return;}
+  if(Build.VERSION.SDK_INT>=26&&!act.getPackageManager().canRequestPackageInstalls()){
+   awaitingInstallPermission=true;
+   new AlertDialog.Builder(act)
+    .setTitle("Allow install bro")
+    .setMessage("Android needs one permission: allow NPRO Dub to install apps, then come back — installer opens by itself.")
+    .setPositiveButton("OPEN SETTINGS",(d,w)->{
+     try{act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+       Uri.parse("package:"+act.getPackageName())));}
+     catch(Exception e){host.toast("Open Settings → Apps → NPRO Dub → Install unknown apps");}
+    })
+    .setNegativeButton("Later",null).show();
+   return;
+  }
+  try{
+   Uri uri=FileProvider.getUriForFile(act,pendingApk);
+   Intent i=new Intent(Intent.ACTION_VIEW);
+   i.setDataAndType(uri,"application/vnd.android.package-archive");
+   i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
+   act.startActivity(i);
+  }catch(Exception e){
+   host.log("Installer open failed: "+shortMsg(e));
+   host.toast("Cannot open installer: "+shortMsg(e));
+  }
+ }
+}

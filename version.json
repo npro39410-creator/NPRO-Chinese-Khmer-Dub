@@ -1,0 +1,9 @@
+{
+  "versionCode": 12,
+  "versionName": "3.0",
+  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.0/NPRO-Chinese-Khmer-Dub-v3.0-ANDROID.apk",
+  "apkSize": 12538844,
+  "sha256": "12fb59e38c852875779c83c9c5e1a395f3220cc5221900a47d7d4d89f863f83c",
+  "changelog": "v3.0 realtime in-app update: popup on launch when newer, CHECK UPDATE button, download + install directly in app, Later/Skip. Live preview edit, done sound, smooth render, natural Khmer voice kept.",
+  "forceUpdate": false
+}

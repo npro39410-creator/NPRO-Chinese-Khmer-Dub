@@ -1,0 +1,30 @@
+NPRO Chinese-Khmer Dub — REALTIME UPDATE PUBLISH GUIDE (v3.0)
+==============================================================
+App checks (default, built in):
+  https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json
+Fallback if that fails: GitHub Releases latest of the same repo (first .apk asset).
+
+ONE-TIME SETUP (free GitHub)
+1. Create PUBLIC repo exactly: npro39410-creator/NPRO-Chinese-Khmer-Dub
+2. Upload version.json to the repo root on branch main.
+   (Use NPRO-Chinese-Khmer-Dub-version.json, rename to version.json — already done in the copy named version.json.)
+3. Repo -> Releases -> Draft a new release -> tag v3.0 -> upload ONLY:
+   NPRO-Chinese-Khmer-Dub-v3.0-ANDROID.apk
+   Publish release. The apkUrl inside version.json already points to this exact asset name.
+
+EVERY NEW VERSION (example v3.1)
+1. Install/test the new APK yourself first (header badge = proof).
+2. Create Release tag v3.1, upload ONLY the new APK asset.
+3. Edit version.json on main: versionCode +1, versionName, apkUrl (new tag + file name),
+   apkSize + sha256 of the new APK, changelog text. Commit.
+4. Users: app auto-checks on launch (max every 6h) -> popup -> DOWNLOAD NOW ->
+   progress in app -> installer opens. Or tap CHECK UPDATE NOW (bypasses throttle/Later/Skip).
+   No popup when already latest. Later = remind 24h. Skip = never popup that version again.
+
+IMPORTANT
+- v3.0 will NOT popup for v3.0 itself (correct: no popup when latest). First real popup test = publish v3.1,
+  or paste a test version.json URL in the app's APP UPDATE card (SAVE URL; RESET DEFAULT goes back to GitHub).
+- First install from inside app: Android asks "allow install apps" once -> OPEN SETTINGS -> allow -> back, installer opens.
+- Upload ONLY: APK + version.json. NEVER upload keystore, private/, .env, cookies, settings, projects, outputs, model, voice cache.
+- Every future APK must use the same signing key + versionCode+1, or Android refuses install-over.
+- forceUpdate:true in version.json = popup without Later/Skip (use only for critical fix).
