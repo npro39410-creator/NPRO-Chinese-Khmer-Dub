@@ -18,15 +18,18 @@ public class RenderEngine {
   public float subSizePct=4.5f,wmSizePct=3.5f;
   public int subColor=Color.WHITE,wmColor=Color.WHITE,coverColor=0xF2111111;
   public String wmText="ពិភពរឿងភាគថ្មីៗ";
+  public java.util.List<Layer> layers=null; // v3.2 live editor layers (preview=export)
   String key(){return coverX+","+coverY+","+coverW+","+coverH+","+subX+","+subY+","+subW+","+subH+","
    +wmX+","+wmY+","+wmW+","+wmH+","+coverOn+subOn+wmOn+","+subSizePct+","+wmSizePct+","
-   +subColor+","+wmColor+","+coverColor+","+wmText;}
+   +subColor+","+wmColor+","+coverColor+","+wmText+","+(layers==null?"":Layer.listToJson(layers));}
  }
  OverlayConfig overlay=new OverlayConfig();
  final Context ctx; final Cb cb;
  public static final int MODE_SMOOTH=0,MODE_BALANCED=1,MODE_QUALITY=2;
  public String lastProbe=""; public int framesIn=0,framesOut=0,framesDropped=0;
- int mode=MODE_SMOOTH; long lastProgressAt=0; int lastProgressPct=-1; String lastProgressStage="";
+ int mode=MODE_SMOOTH; long lastProgressAt=0;
+ int capW=0,capH=0,fpsCap=30;double bitrateScale=1.0;String profileName="";
+ public void setPerformance(PerfEngine.Profile pr){if(pr==null)return;capW=pr.maxW;capH=pr.maxH;fpsCap=Math.max(1,Math.min(30,pr.fpsCap));bitrateScale=pr.bitrateScale;profileName=pr.name;} int lastProgressPct=-1; String lastProgressStage="";
  public RenderEngine(Context c,Cb cb){ctx=c;this.cb=cb;}
  void prog(int pct,String stage){long now=System.currentTimeMillis();
   boolean stageChanged=!stage.equals(lastProgressStage);
@@ -67,7 +70,7 @@ public class RenderEngine {
    remux(vTmp,aTmp,out);
   }catch(Exception e){
    String m=e.getMessage()==null?"":e.getMessage();
-   if(cb.cancelled()||m.contains("Cancelled")||m.contains("No video track"))throw e;
+   if(cb.cancelled()||m.contains("Cancelled")||m.contains("No video track")){out.delete();throw e;}
    transErr=e;
    prog(70,"Transcode failed ["+m+"] — fallback: copy video + Khmer audio (no cover/subtitle, labelled)");
    vTmp.delete();out.delete();writeText(ck,key+"\naudio=1\n");
@@ -81,7 +84,7 @@ public class RenderEngine {
   return out;
  }
  String checkpointKey(Uri src,List<Line> lines,boolean cover,boolean subs,boolean sfx,float duck,long durMs){
-  StringBuilder b=new StringBuilder();b.append("overlay-v29|").append(overlay.key()).append("|").append(src).append('|').append(durMs).append('|').append(mode).append('|')
+  StringBuilder b=new StringBuilder();b.append("overlay-v32-layers|").append(overlay.key()).append("|").append(src).append('|').append(durMs).append('|').append(mode).append('|').append(capW).append('x').append(capH).append('@').append(fpsCap).append('/').append(bitrateScale).append('|')
    .append(cover).append(subs).append(sfx).append(duck);
   for(Line l:lines)b.append('|').append(l.startMs).append(':').append(l.km).append(':')
    .append(l.wav==null?"":l.wav.getAbsolutePath()+":"+l.wav.length()+":"+l.wav.lastModified());
@@ -94,13 +97,20 @@ public class RenderEngine {
    if(f==null||!f.exists()||f.length()==0)return "probe=missing";
    ex=new MediaExtractor();ex.setDataSource(f.getAbsolutePath());
    for(int i=0;i<ex.getTrackCount();i++){MediaFormat fmt=ex.getTrackFormat(i);String mime=fmt.getString(MediaFormat.KEY_MIME);
-    if(mime!=null&&mime.startsWith("video/")){ex.selectTrack(i);long first=-1,last=-1;int n=0;
-     while(ex.getSampleSize()>=0){long pts=ex.getSampleTime();if(first<0)first=pts;last=Math.max(last,pts);n++;ex.advance();}
-     double sec=Math.max(0.001,(last-first)/1000000.0);double fps=n>1?(n-1)/sec:0;
+    if(mime!=null&&mime.startsWith("video/")){ex.selectTrack(i);
      int w=fmt.containsKey(MediaFormat.KEY_WIDTH)?fmt.getInteger(MediaFormat.KEY_WIDTH):0;
      int h=fmt.containsKey(MediaFormat.KEY_HEIGHT)?fmt.getInteger(MediaFormat.KEY_HEIGHT):0;
-     return w+"x"+h+" fps="+String.format(Locale.US,"%.1f",fps)+" frames="+n+" dur="+
-      String.format(Locale.US,"%.1fs",Math.max(0,last)/1000000.0);}}
+     long durUs=fmt.containsKey(MediaFormat.KEY_DURATION)?fmt.getLong(MediaFormat.KEY_DURATION):0;
+     int fps=fmt.containsKey(MediaFormat.KEY_FRAME_RATE)?fmt.getInteger(MediaFormat.KEY_FRAME_RATE):0;
+     // Verify real samples exist without walking a multi-hour file sample by sample.
+     int checked=0;long first=-1,last=-1;
+     while(checked<90&&ex.getSampleSize()>=0){long pts=ex.getSampleTime();if(first<0)first=pts;last=Math.max(last,pts);checked++;ex.advance();}
+     if(checked==0)return "probe=no-samples";
+     if(fps<1||fps>240){double sec=Math.max(0.001,(last-first)/1000000.0);fps=checked>1?(int)Math.round((checked-1)/sec):30;}
+     if(fps<1||fps>240)fps=30;
+     long frames=durUs>0?Math.round(durUs/1000000.0*fps):checked;
+     return w+"x"+h+" fps="+fps+".0 frames~"+frames+" dur="+
+      String.format(Locale.US,"%.1fs",Math.max(0,durUs)/1000000.0)+" checked="+checked;}}
    return "probe=no-video";
   }catch(Exception e){return "probe=failed";}finally{safeRelease(ex);}}
 
@@ -144,14 +154,14 @@ public class RenderEngine {
   if(rot==90||rot==270){int t=w;w=h;h=t;}
   int srcFps=30;try{if(fmt.containsKey(MediaFormat.KEY_FRAME_RATE))srcFps=fmt.getInteger(MediaFormat.KEY_FRAME_RATE);}catch(Exception ignored){}
   if(srcFps<1||srcFps>240)srcFps=30;
-  int fps=Math.min(30,srcFps);
-  int maxW=mode==MODE_SMOOTH?1280:mode==MODE_BALANCED?1920:1920;
-  int maxH=mode==MODE_SMOOTH?720:mode==MODE_BALANCED?1080:1080;
+  int fps=Math.min(fpsCap,srcFps);
+  int maxW=capW>0?capW:(mode==MODE_SMOOTH?1280:1920);
+  int maxH=capH>0?capH:(mode==MODE_SMOOTH?720:1080);
   float scale=Math.min(1f,Math.min((float)maxW/w,(float)maxH/h));
   int ow=Math.max(2,(int)Math.round(w*scale/2)*2),oh=Math.max(2,(int)Math.round(h*scale/2)*2);
   double bpp=mode==MODE_SMOOTH?0.105:mode==MODE_BALANCED?0.14:0.19;
-  int bitRate=(int)Math.max(900000,Math.min(12000000,ow*(long)oh*fps*bpp));
-  prog(36,"Render "+modeName(mode)+" "+ow+"x"+oh+" "+fps+"fps "+(bitRate/1000000.0)+"Mbps (source "+srcFps+"fps)");
+  int bitRate=(int)Math.max(650000,Math.min(12000000,ow*(long)oh*fps*bpp*bitrateScale));
+  prog(36,"Render "+(profileName.isEmpty()?modeName(mode):profileName)+" "+ow+"x"+oh+" "+fps+"fps "+(bitRate/1000000.0)+"Mbps (source "+srcFps+"fps)");
   MediaFormat encFmt=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,ow,oh);
   encFmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
   encFmt.setInteger(MediaFormat.KEY_BIT_RATE,bitRate);
@@ -164,6 +174,9 @@ public class RenderEngine {
   enc=createAvcEncoder(encFmt,ow,oh);
   encSurface=enc.createInputSurface();enc.start();
   gl=new Gl(encSurface,ow,oh);
+  if(overlay.layers!=null)for(Layer l:overlay.layers)
+   if(l.visible&&l.type==Layer.COVER&&l.coverStyle==Layer.COVER_BLUR&&cover){
+    gl.blurRect=new float[]{l.x,l.y,l.w,l.h};break;}
   st=new SurfaceTexture(gl.texId);st.setDefaultBufferSize(w,h);
   final Object frameLock=new Object();final boolean[] frameReady={false};
   st.setOnFrameAvailableListener(t->{synchronized(frameLock){frameReady[0]=true;frameLock.notifyAll();}});
@@ -176,10 +189,12 @@ public class RenderEngine {
   boolean inputDone=false,outputDone=false,encEosSignalled=false,decEosSeen=false;String curSub="__";
   long deadline=System.currentTimeMillis()+Math.max(180000L,durMs*4+120000L);
   long frameDurUs=Math.max(1,1000000L/Math.max(1,fps)),lastOutPts=-frameDurUs,lastSrcPts=-1;
+  long lastFrameAt=System.currentTimeMillis();
   int lineIdx=0;
   while(!outputDone){
    if(cb.cancelled())throw new Exception("Cancelled");
    if(System.currentTimeMillis()>deadline)throw new Exception("Video render timeout (codec stalled)");
+   if(System.currentTimeMillis()-lastFrameAt>90000)throw new Exception("Video render stalled 90s (no decoded frame) — checkpoint kept");
    // Feed several compressed samples per turn; zero-timeout avoids 10ms/frame pacing.
    for(int feed=0;feed<4&&!inputDone&&!decEosSeen;feed++){
     int idx=dec.dequeueInputBuffer(0);
@@ -221,7 +236,7 @@ public class RenderEngine {
       gl.draw(st);
       EGLExt.eglPresentationTimeANDROID(gl.display,gl.surface,outPts*1000);
       EGL14.eglSwapBuffers(gl.display,gl.surface);
-      framesOut++;
+      framesOut++;lastFrameAt=System.currentTimeMillis();
       if(durMs>0)prog(35+(int)(55*Math.min(1.0,(double)tMs/Math.max(1,durMs))),"Rendering video on phone");
      }
      if(eos){decEosSeen=true;
@@ -278,6 +293,12 @@ public class RenderEngine {
    if(overlayBm!=null)overlayBm.recycle();
    overlayBm=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);overlayCanvas=new Canvas(overlayBm);}
   Bitmap bm=overlayBm;Canvas c=overlayCanvas;c.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);
+  if(overlay.layers!=null&&!overlay.layers.isEmpty()){
+   for(Layer l:overlay.layers){
+    if(l.type==Layer.COVER&&!cover)continue;
+    if(l.type==Layer.SUB&&(sub==null||sub.isEmpty()))continue;
+    l.draw(ctx,c,w,h,l.type==Layer.SUB?sub:null,false);}
+   return bm;}
   if(cover&&overlay.coverOn){coverPaint.setColor(overlay.coverColor);
    c.drawRect(w*overlay.coverX,h*overlay.coverY,w*(overlay.coverX+overlay.coverW),h*(overlay.coverY+overlay.coverH),coverPaint);}
   if(overlay.wmOn&&overlay.wmText!=null&&!overlay.wmText.isEmpty()){
@@ -308,126 +329,216 @@ public class RenderEngine {
   return bm;
  }
 
- // ---------- AUDIO ----------
- void encodeAudio(Uri src,List<Line> lines,boolean sfx,float duck,File out,long durMs)throws Exception{
-  prog(5,"Mixing Khmer voice + SFX");
-  int SR=44100;int total=(int)Math.max(SR,(durMs/1000+1)*SR);
-  float[] mix=new float[total*2];
-  if(sfx){
-   float[] orig=decodeAudioPcm(src,SR);
-   int n=Math.min(orig.length,mix.length);
-   for(int i=0;i<n;i++)mix[i]+=orig[i]*duck;
+ // ---------- AUDIO (streaming, bounded RAM for any duration) ----------
+ /** Original-audio PCM source: decoder -> small ring buffer -> resampled stereo
+     blocks on demand. Peak RAM is the ring (<=2s source audio), never the file. */
+ class OriginalPcm{
+  MediaExtractor ex;MediaCodec dec;int inSr=44100,inCh=2;boolean inDone=false,outDone=false,available=false;
+  float[] ring;int head=0,count=0;double pos=0;long lastProgressAt=System.currentTimeMillis();
+  OriginalPcm(Uri src)throws Exception{
+   ex=new MediaExtractor();ex.setDataSource(ctx,src,null);
+   int track=-1;MediaFormat fmt=null;
+   for(int i=0;i<ex.getTrackCount();i++){MediaFormat ff=ex.getTrackFormat(i);String mime=ff.getString(MediaFormat.KEY_MIME);
+    if(mime!=null&&mime.startsWith("audio/")){track=i;fmt=ff;break;}}
+   if(track<0){available=false;outDone=true;ring=new float[4];return;}
+   ex.selectTrack(track);available=true;
+   inSr=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+   inCh=fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT):2;
+   dec=MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
+   dec.configure(fmt,null,null,0);dec.start();
+   int capFrames=Math.max(16384,Math.min(384000,inSr*2));
+   ring=new float[capFrames*2];
   }
-  for(Line l:lines){
-   if(l.wav==null||!l.wav.exists())continue;
-   float[] pcm;try{pcm=readWavPcm(l.wav,SR);}catch(Exception bad){prog(6,"Skipped corrupt voice line (labelled): "+bad.getMessage());continue;}
-   int off=(int)(l.startMs/1000.0*SR)*2;
-   for(int i=0;i<pcm.length&&off+i<mix.length;i++)mix[off+i]+=pcm[i]*0.95f;
+  int capFrames(){return ring.length/2;}
+  float frameAt(long logical,int ch){
+   if(logical<0||logical>=count)return 0f;
+   int idx=(head+(int)logical)%capFrames();return ring[idx*2+ch];
   }
-  for(int i=0;i<mix.length;i++)mix[i]=Math.max(-1f,Math.min(1f,mix[i]));
-  // encode AAC — EOS queued exactly ONCE (root bug: repeated EOS queue -> Released-state error)
-  MediaFormat f=MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,SR,2);
-  f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-  f.setInteger(MediaFormat.KEY_BIT_RATE,128000);f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16384);
-  MediaCodec enc=null;MediaMuxer mux=null;boolean started=false;
-  try{
-  enc=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
-  enc.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);enc.start();
-  mux=new MediaMuxer(out.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-  int mt=-1;boolean done=false,inputEosQueued=false;int pos=0;long pts=0;
-  MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-  long deadline=System.currentTimeMillis()+Math.max(120000L,durMs*2+60000L);
-  while(!done){
+  void push(float l,float r){
+   if(count>=capFrames()){head=(head+1)%capFrames();count--;if(pos>0)pos--;}
+   int idx=(head+count)%capFrames();ring[idx*2]=l;ring[idx*2+1]=r;count++;
+  }
+  void discardConsumed(){
+   long drop=Math.min(count,(long)Math.floor(pos));
+   if(drop>0){head=(head+(int)drop)%capFrames();count-=drop;pos-=drop;}
+  }
+  boolean pull()throws Exception{
+   if(outDone||dec==null)return false;
    if(cb.cancelled())throw new Exception("Cancelled");
-   if(System.currentTimeMillis()>deadline)throw new Exception("Audio encode timeout (codec stalled)");
-   if(!inputEosQueued){
-    int idx=enc.dequeueInputBuffer(5000);
-    if(idx>=0){
-     ByteBuffer b=enc.getInputBuffer(idx);
-     int frames=Math.min(4096,(mix.length/2)-pos);
-     if(b==null||frames<=0){enc.queueInputBuffer(idx,0,0,pts,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputEosQueued=true;}
-     else{b.clear();for(int i=0;i<frames*2;i++){short sh=(short)(mix[pos*2+i]*32767);b.putShort(sh);}
-      enc.queueInputBuffer(idx,0,frames*4,pts,0);pos+=frames;pts=pos*1000000L/SR;
-      prog(8+(int)(24.0*pos/Math.max(1,mix.length/2)),"Encoding audio");}}
+   if(System.currentTimeMillis()-lastProgressAt>90000)
+    throw new Exception("Original audio decode stalled 90s — checkpoint kept");
+   for(int feed=0;feed<4&&!inDone;feed++){
+    int idx=dec.dequeueInputBuffer(0);if(idx<0)break;
+    ByteBuffer b=dec.getInputBuffer(idx);
+    if(b==null){dec.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true;}
+    else if(ex.getSampleSize()>b.capacity()){ex.advance();dec.queueInputBuffer(idx,0,0,Math.max(0,ex.getSampleTime()),0);}
+    else{int n=ex.readSampleData(b,0);
+     if(n<0){dec.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true;}
+     else{dec.queueInputBuffer(idx,0,n,Math.max(0,ex.getSampleTime()),0);ex.advance();}}
    }
-   int oidx=enc.dequeueOutputBuffer(info,5000);
-   if(oidx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
-    if(!started){mt=mux.addTrack(enc.getOutputFormat());mux.start();started=true;}}
-   else if(oidx>=0){
-    boolean eos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
-    if(started&&mt>=0&&info.size>0&&(info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
-     ByteBuffer b=enc.getOutputBuffer(oidx);
-     if(b!=null){b.position(info.offset);b.limit(info.offset+info.size);mux.writeSampleData(mt,b,info);}}
-    enc.releaseOutputBuffer(oidx,false);
-    if(eos)done=true;}
-  }
-  if(!started)throw new Exception("Audio encoder produced no output (codec)");
-  }finally{safeStopRelease(enc);safeMux(mux,started);}
- }
- float[] decodeAudioPcm(Uri src,int SR)throws Exception{
-  MediaExtractor ex=null;MediaCodec dec=null;
-  try{
-  ex=new MediaExtractor();ex.setDataSource(ctx,src,null);
-  int track=-1;MediaFormat fmt=null;
-  for(int i=0;i<ex.getTrackCount();i++){MediaFormat ff=ex.getTrackFormat(i);String mime=ff.getString(MediaFormat.KEY_MIME);if(mime!=null&&mime.startsWith("audio/")){track=i;fmt=ff;break;}}
-  if(track<0)return new float[0];
-  ex.selectTrack(track);
-  int inSr=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE),inCh=fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT):2;
-  dec=MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
-  dec.configure(fmt,null,null,0);dec.start();
-  ByteArrayOutputStream raw=new ByteArrayOutputStream();byte[] chunkBuf=new byte[65536];
-  MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean inDone=false,outDone=false;
-  long deadline=System.currentTimeMillis()+300000L;
-  while(!outDone){
-   if(cb.cancelled())throw new Exception("Cancelled");
-   if(System.currentTimeMillis()>deadline)throw new Exception("Original audio decode timeout (codec stalled)");
-   if(!inDone){int idx=dec.dequeueInputBuffer(10000);
-    if(idx>=0){ByteBuffer b=dec.getInputBuffer(idx);
-     if(b==null){dec.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true;}
-     else{int n=ex.readSampleData(b,0);
-      if(n<0){dec.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true;}
-      else{dec.queueInputBuffer(idx,0,n,ex.getSampleTime(),0);ex.advance();}}}}
+   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
    int oidx=dec.dequeueOutputBuffer(info,10000);
    if(oidx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
     MediaFormat of=dec.getOutputFormat();
     if(of.containsKey(MediaFormat.KEY_SAMPLE_RATE))inSr=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
     if(of.containsKey(MediaFormat.KEY_CHANNEL_COUNT))inCh=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-   }else if(oidx>=0){
-    boolean eos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
-    if(info.size>0){ByteBuffer b=dec.getOutputBuffer(oidx);
-     if(b!=null){if(chunkBuf.length<info.size)chunkBuf=new byte[info.size];
-      b.position(info.offset);b.limit(info.offset+info.size);b.get(chunkBuf,0,info.size);raw.write(chunkBuf,0,info.size);}}
-    dec.releaseOutputBuffer(oidx,false);if(eos)outDone=true;}
+    return true;
+   }
+   if(oidx<0)return false;
+   boolean eos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+   if(info.size>0){
+    ByteBuffer b=dec.getOutputBuffer(oidx);
+    if(b!=null){b.position(info.offset);b.limit(info.offset+info.size);b.order(ByteOrder.LITTLE_ENDIAN);
+     int ch=Math.max(1,inCh);int frames=info.size/(2*ch);
+     for(int i=0;i<frames;i++){
+      float l=b.getShort(info.offset+i*ch*2)/32768f;
+      float r=ch>1?b.getShort(info.offset+(i*ch+1)*2)/32768f:l;
+      push(l,r);}
+     lastProgressAt=System.currentTimeMillis();}
+   }
+   dec.releaseOutputBuffer(oidx,false);
+   if(eos)outDone=true;
+   return true;
   }
-  byte[] bytes=raw.toByteArray();int frames=bytes.length/(2*Math.max(1,inCh));
-  if(frames<=0)return new float[0];
-  float[] out=new float[(int)((long)frames*SR/inSr)*2];
-  for(int i=0;i<out.length/2;i++){
-   double srcPos=(double)i*inSr/SR;int j=Math.min(frames-1,(int)srcPos);
-   for(int ch=0;ch<2;ch++){int c=Math.min(ch,inCh-1);int off=(j*inCh+c)*2;
-    if(off+1<bytes.length){short sh=(short)((bytes[off]&0xff)|(bytes[off+1]<<8));out[i*2+ch]=sh/32768f;}}
+  /** Fill stereo float block at target SR; silence after source ends. */
+  void fill(float[] out,int frames,int targetSr,float gain)throws Exception{
+   Arrays.fill(out,0,frames*2,0f);
+   if(!available)return;
+   double step=(double)inSr/Math.max(1,targetSr);
+   for(int i=0;i<frames;i++){
+    while(!outDone&&pos+1>=count){if(!pull()){try{Thread.sleep(2);}catch(InterruptedException ie){Thread.currentThread().interrupt();break;}}}
+    long j=(long)Math.floor(pos);double frac=pos-j;
+    if(j<count){
+     for(int ch=0;ch<2;ch++){
+      float a=frameAt(j,ch),b=frameAt(j+1,ch);
+      out[i*2+ch]=(float)((a+(b-a)*frac)*gain);}
+    }
+    pos+=step;
+    if((i&1023)==0)discardConsumed();
+   }
+   discardConsumed();
   }
-  return out;
-  }finally{safeStopRelease(dec);safeRelease(ex);}
+  void close(){safeStopRelease(dec);safeRelease(ex);}
  }
- float[] readWavPcm(File f,int SR)throws Exception{
-  if(f.length()<64||f.length()>200_000_000L)throw new Exception("Corrupt voice cache file: "+f.getName());
-  byte[] all=new byte[(int)f.length()];try(FileInputStream in=new FileInputStream(f)){int r=0;while(r<all.length){int n=in.read(all,r,all.length-r);if(n<0)break;r+=n;}}
-  int sr=22050,ch=1,dataOff=44;
-  for(int i=0;i+8<all.length;i++){
-   String id=new String(all,i,4,"ASCII");
-   if(id.equals("fmt ")){ch=all[i+10]&0xff;sr=(all[i+12]&0xff)|((all[i+13]&0xff)<<8)|((all[i+14]&0xff)<<16)|((all[i+15]&0xff)<<24);}
-   if(id.equals("data")){dataOff=i+8;break;}
+ /** Voice WAV read by block (RandomAccessFile), never whole-file. */
+ static class WavLine{
+  Line line;RandomAccessFile raf;int sr=24000,ch=1,dataOff=44;long frames=0,startFrame=0;boolean ok=false;
+  WavLine(Line l,int targetSr){
+   line=l;startFrame=Math.round(l.startMs/1000.0*targetSr);
+   try{
+    if(l.wav==null||!l.wav.exists()||l.wav.length()<64||l.wav.length()>400_000_000L)return;
+    raf=new RandomAccessFile(l.wav,"r");
+    int headLen=(int)Math.min(8192,raf.length());byte[] head=new byte[headLen];raf.readFully(head);
+    for(int i=0;i+8<headLen;i++){
+     String id=new String(head,i,4,"ASCII");
+     if(id.equals("fmt ")){ch=head[i+10]&0xff;
+      sr=(head[i+12]&0xff)|((head[i+13]&0xff)<<8)|((head[i+14]&0xff)<<16)|((head[i+15]&0xff)<<24);}
+     if(id.equals("data")){dataOff=i+8;break;}
+    }
+    if(ch<1||ch>8||sr<4000||sr>192000||dataOff>=raf.length()){close();return;}
+    frames=(raf.length()-dataOff)/(2L*ch);ok=frames>0;
+   }catch(Exception e){close();}
   }
-  if(ch<1||ch>8||sr<4000||sr>192000||dataOff>=all.length)throw new Exception("Corrupt voice cache header: "+f.getName());
-  int frames=(all.length-dataOff)/(2*ch);
-  float[] out=new float[(int)((long)frames*SR/sr)*2];
-  for(int i=0;i<out.length/2;i++){
-   int j=Math.min(frames-1,(int)((double)i*sr/SR));
-   for(int c=0;c<2;c++){int cc=Math.min(c,ch-1);int off=dataOff+(j*ch+cc)*2;
-    if(off+1<all.length){short s=(short)((all[off]&0xff)|(all[off+1]<<8));out[i*2+c]=s/32768f;}}
+  long endFrame(int targetSr){return startFrame+Math.round(frames*(double)targetSr/Math.max(1,sr));}
+  void addTo(float[] mix,long blockStart,int blockFrames,int targetSr,float gain)throws Exception{
+   if(!ok)return;
+   long from=Math.max(blockStart,startFrame),to=Math.min(blockStart+blockFrames,endFrame(targetSr));
+   if(to<=from)return;
+   long srcFrom=(long)Math.floor((from-startFrame)*(double)sr/targetSr);
+   long srcTo=Math.min(frames,(long)Math.ceil((to-startFrame)*(double)sr/targetSr)+2);
+   int srcFrames=(int)Math.max(0,srcTo-srcFrom);
+   if(srcFrames<=0)return;
+   byte[] buf=new byte[srcFrames*ch*2];
+   raf.seek(dataOff+srcFrom*ch*2L);raf.readFully(buf);
+   for(long gf=from;gf<to;gf++){
+    double sp=(gf-startFrame)*(double)sr/targetSr;
+    long j=(long)Math.floor(sp);double frac=sp-j;int local=(int)(j-srcFrom);
+    if(local<0||local>=srcFrames)continue;
+    for(int c=0;c<2;c++){
+     int cc=Math.min(c,ch-1);
+     int off=(local*ch+cc)*2;short s1=(short)((buf[off]&0xff)|(buf[off+1]<<8));
+     short s2=s1;int off2=((local+1)*ch+cc)*2;
+     if(off2+1<buf.length)s2=(short)((buf[off2]&0xff)|(buf[off2+1]<<8));
+     mix[(int)(gf-blockStart)*2+c]+=(float)((s1+(s2-s1)*frac)/32768.0*gain);
+    }
+   }
   }
-  return out;
+  void close(){try{if(raf!=null)raf.close();}catch(Exception ignored){}raf=null;ok=false;}
+ }
+ void encodeAudio(Uri src,List<Line> lines,boolean sfx,float duck,File out,long durMs)throws Exception{
+  prog(5,"Mixing Khmer voice + SFX (streaming blocks)");
+  final int SR=44100;
+  long totalFrames=Math.max(SR,Math.round(durMs/1000.0*SR)+SR/2);
+  List<Line> sorted=new ArrayList<>(lines);
+  Collections.sort(sorted,(a,b)->Long.compare(a.startMs,b.startMs));
+  List<WavLine> wavs=new ArrayList<>();
+  for(Line l:sorted){WavLine w=new WavLine(l,SR);
+   if(w.ok)wavs.add(w);
+   else if(l.wav!=null)prog(6,"Skipped corrupt voice line (labelled): "+l.wav.getName());}
+  OriginalPcm orig=null;MediaCodec enc=null;MediaMuxer mux=null;boolean started=false;
+  try{
+   if(sfx)orig=new OriginalPcm(src);
+   MediaFormat f=MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,SR,2);
+   f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+   f.setInteger(MediaFormat.KEY_BIT_RATE,128000);f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,65536);
+   enc=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+   enc.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);enc.start();
+   mux=new MediaMuxer(out.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+   int mt=-1;boolean done=false,eosQueued=false;
+   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+   final int BLOCK=8192; // ~186ms; mix block = 64KB float, any duration
+   float[] mix=new float[BLOCK*2];
+   long pos=0;int wavIdx=0;List<WavLine> active=new ArrayList<>();
+   long deadline=System.currentTimeMillis()+Math.max(180000L,durMs*3+120000L);
+   while(!done){
+    if(cb.cancelled())throw new Exception("Cancelled");
+    if(System.currentTimeMillis()>deadline)throw new Exception("Audio encode timeout (codec stalled)");
+    if(!eosQueued){
+     int idx=enc.dequeueInputBuffer(5000);
+     if(idx>=0){
+      ByteBuffer b=enc.getInputBuffer(idx);
+      if(b==null||pos>=totalFrames){
+       enc.queueInputBuffer(idx,0,0,pos*1000000L/SR,MediaCodec.BUFFER_FLAG_END_OF_STREAM);eosQueued=true;
+      }else{
+       int frames=(int)Math.min(BLOCK,totalFrames-pos);
+       if(orig!=null)orig.fill(mix,frames,SR,duck);
+       else Arrays.fill(mix,0,frames*2,0f);
+       while(wavIdx<wavs.size()&&wavs.get(wavIdx).startFrame<pos+frames)active.add(wavs.get(wavIdx++));
+       Iterator<WavLine> it=active.iterator();
+       while(it.hasNext()){WavLine w=it.next();
+        if(w.endFrame(SR)<=pos){w.close();it.remove();}
+        else w.addTo(mix,pos,frames,SR,0.95f);}
+       b.clear();
+       for(int i=0;i<frames*2;i++){
+        float v=Math.max(-1f,Math.min(1f,mix[i]));
+        b.putShort((short)(v*32767));}
+       enc.queueInputBuffer(idx,0,frames*4,pos*1000000L/SR,0);
+       pos+=frames;
+       prog(8+(int)(24.0*pos/Math.max(1,totalFrames)),"Encoding audio (streaming)");
+      }
+     }
+    }
+    int oidx=enc.dequeueOutputBuffer(info,5000);
+    if(oidx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
+     if(!started){mt=mux.addTrack(enc.getOutputFormat());mux.start();started=true;}}
+    else if(oidx>=0){
+     boolean eos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+     if(started&&mt>=0&&info.size>0&&(info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
+      ByteBuffer b=enc.getOutputBuffer(oidx);
+      if(b!=null){b.position(info.offset);b.limit(info.offset+info.size);mux.writeSampleData(mt,b,info);}}
+     enc.releaseOutputBuffer(oidx,false);
+     if(eos)done=true;}
+   }
+   if(!started)throw new Exception("Audio encoder produced no output (codec)");
+  }catch(Exception e){
+   // Partial audio is never a checkpoint; delete it, keep script/voice cache.
+   try{out.delete();}catch(Exception ignored){}
+   throw e;
+  }finally{
+   for(WavLine w:wavs)w.close();
+   if(orig!=null)orig.close();
+   safeStopRelease(enc);safeMux(mux,started);
+  }
  }
  void remux(File v,File a,File out)throws Exception{
   MediaMuxer mux=null;MediaExtractor ev=null,ea=null;boolean started=false;
@@ -445,10 +556,12 @@ public class RenderEngine {
  }
  void copyTrack(MediaExtractor ex,MediaMuxer mux,int track)throws Exception{
   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();long lastPts=-1;
-  ByteBuffer buf=ByteBuffer.allocate(262144);
+  ByteBuffer buf=ByteBuffer.allocate(1048576);int copied=0;
   while(true){
    long sz=ex.getSampleSize();if(sz<0)break;
+   if(sz>64L*1024*1024)throw new Exception("Mux sample too large ("+(sz/1048576)+"MB)");
    if(sz>buf.capacity())buf=ByteBuffer.allocate((int)sz);buf.clear();
+   if((++copied&255)==0&&cb.cancelled())throw new Exception("Cancelled");
    int n=ex.readSampleData(buf,0);if(n<0)break;
    long pts=Math.max(0,ex.getSampleTime());if(pts<=lastPts)pts=lastPts+1;lastPts=pts;
    info.offset=0;info.size=n;info.presentationTimeUs=pts;
@@ -462,7 +575,7 @@ public class RenderEngine {
   EGLDisplay display;EGLContext context;EGLSurface surface;int texId,prog,overlayTex=-1;
   final float[] quad={-1,-1, 1,-1, -1,1, 1,1};
   final float[] matrix=new float[16];final int[] oneTex=new int[1];
-  FloatBuffer posBuf,uvBuf;int aPos=-1,aUv=-1,uM=-1,uTex=-1,uOver=-1,uOverOn=-1;
+  FloatBuffer posBuf,uvBuf;int aPos=-1,aUv=-1,uM=-1,uTex=-1,uOver=-1,uOverOn=-1,uBlurRect=-1,uBlurOn=-1,uTexel=-1;float[] blurRect=null;int viewW=1,viewH=1;
   Gl(Surface s,int w,int h){
    display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
    int[] ver=new int[2];EGL14.eglInitialize(display,ver,0,ver,1);
@@ -482,12 +595,15 @@ public class RenderEngine {
    GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE);
    GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE);
    String vs="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;varying vec2 vRaw;uniform mat4 uM;void main(){gl_Position=aPos;vRaw=aUv;vUv=(uM*vec4(aUv,0.,1.)).xy;}";
-   String fs="#extension GL_OES_EGL_image_external : require\nprecision mediump float;varying vec2 vUv;varying vec2 vRaw;uniform samplerExternalOES uTex;uniform sampler2D uOver;uniform float uOverOn;void main(){vec4 c=texture2D(uTex,vUv);if(uOverOn>0.5){vec4 o=texture2D(uOver,vec2(vRaw.x,1.0-vRaw.y));c=mix(c,o,o.a);}gl_FragColor=c;}";
+   viewW=w;viewH=h;
+   String fs="#extension GL_OES_EGL_image_external : require\nprecision mediump float;varying vec2 vUv;varying vec2 vRaw;uniform samplerExternalOES uTex;uniform sampler2D uOver;uniform float uOverOn;uniform vec4 uBlurRect;uniform float uBlurOn;uniform vec2 uTexel;void main(){vec4 c=texture2D(uTex,vUv);vec2 p=vec2(vRaw.x,1.0-vRaw.y);if(uBlurOn>0.5&&p.x>uBlurRect.x&&p.x<uBlurRect.x+uBlurRect.z&&p.y>uBlurRect.y&&p.y<uBlurRect.y+uBlurRect.w){vec4 s=vec4(0.);for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++)s+=texture2D(uTex,vUv+vec2(float(i),float(j))*uTexel*3.0);c=s/25.0;}if(uOverOn>0.5){vec4 o=texture2D(uOver,vec2(vRaw.x,1.0-vRaw.y));c=mix(c,o,o.a);}gl_FragColor=c;}";
    prog=link(vs,fs);
    posBuf=buf(quad);uvBuf=buf(new float[]{0,0,1,0,0,1,1,1});
    aPos=GLES20.glGetAttribLocation(prog,"aPos");aUv=GLES20.glGetAttribLocation(prog,"aUv");
    uM=GLES20.glGetUniformLocation(prog,"uM");uTex=GLES20.glGetUniformLocation(prog,"uTex");
    uOver=GLES20.glGetUniformLocation(prog,"uOver");uOverOn=GLES20.glGetUniformLocation(prog,"uOverOn");
+   uBlurRect=GLES20.glGetUniformLocation(prog,"uBlurRect");uBlurOn=GLES20.glGetUniformLocation(prog,"uBlurOn");
+   uTexel=GLES20.glGetUniformLocation(prog,"uTexel");
    GLES20.glViewport(0,0,w,h);
   }
   int shader(int type,String src){int s=GLES20.glCreateShader(type);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);return s;}
@@ -518,6 +634,9 @@ public class RenderEngine {
    if(overlayTex!=-1)GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,overlayTex);
    GLES20.glUniform1i(uOver,1);
    GLES20.glUniform1f(uOverOn,overlayTex!=-1?1f:0f);
+   if(uBlurOn>=0)GLES20.glUniform1f(uBlurOn,blurRect!=null?1f:0f);
+   if(uBlurRect>=0&&blurRect!=null)GLES20.glUniform4f(uBlurRect,blurRect[0],blurRect[1],blurRect[2],blurRect[3]);
+   if(uTexel>=0)GLES20.glUniform2f(uTexel,1f/Math.max(1,viewW),1f/Math.max(1,viewH));
    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
    GLES20.glDisableVertexAttribArray(aPos);GLES20.glDisableVertexAttribArray(aUv);
   }

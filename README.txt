@@ -1,22 +1,31 @@
-NPRO Chinese-Khmer Dub v3.0 ANDROID FULL STANDALONE - NO PC (REALTIME IN-APP UPDATE)
-Install APK over v2.9 (same key, data/script/model/voice cache kept).
-Header: v3.0 ANDROID FULL.
-Live preview editor: tap cover/subtitle/watermark to select (red outline + corner
-handle), drag to move, pinch or corner-drag to resize, double-tap to edit text /
-font size / color (cover: color/opacity), long-press menu, toolbar Edit/Delete/
-Reset/Show all/Done. Geometry is normalized % of the video, persisted, and the
-exact same % geometry/colors/font sizes burn into export. Subtitle demo text is
-editable (export burns the real Khmer line in that box/style); watermark text
-editable, empty/delete hides it. No label/toggle drawn inside the preview.
-Done alert: sound + vibrate + notification once at 100% DONE (toggles + TEST
-DONE SOUND in status card); error alert is a distinct double low tone; saving
-does not replay the done sound.
-ONE-CLICK: auto-listen -> translate -> Edge/Google Khmer voice -> render -> SAVE.
-Honest: voice+translate need internet. No Demucs (SFX = original ducked 12%).
-Realtime update: auto-check on launch (6h throttle, popup only if newer),
-CHECK UPDATE NOW bypasses throttle/Later(24h)/Skip, popup shows current/latest/
-size/changelog, DOWNLOAD NOW progress in app, install via FileProvider
-(content://com.npro.zhkhdub.fileprovider, cache/updates only), SHA-256+size
-verified when version.json provides them. Default source GitHub raw version.json
-(npro39410-creator/NPRO-Chinese-Khmer-Dub) + Releases-latest fallback; custom
-https version.json URL field in APP UPDATE card. See PUBLISH-GUIDE.
+NPRO Chinese-Khmer Dub v3.3 ANDROID FULL STANDALONE - NO PC (UPDATER FIX)
+Install APK over v3.2 (same key, data/script/model/voice cache/layers kept).
+Header: v3.3 ANDROID FULL.
+
+v3.3 UPDATER FIX: every check reads BOTH version.json AND GitHub Releases
+latest and picks the highest versionCode/tag (stale version.json v3.0 no
+longer hides Release v3.2+). Launch auto-check max every 10 min (was 6h),
+CHECK UPDATE NOW always realtime. Log diagnostic: installed / version.json /
+releases / chosen. Popup shows installed -> latest + source. Skip/Later
+cleared when a newer version appears. Current version read from the real
+installed package, never a stale constant.
+
+AUTO performance (default): probes duration/size/resolution/RAM/thermal/battery.
+Small = Balanced 1080p, medium = 900p, long/large = 720p, huge/low-RAM =
+540p low-memory. Manual Smooth/Balanced/Quality still available.
+Workers adapt x1-x2 (never turbo against translate/voice providers), ASR
+threads/chunk adapt, cache caps adapt.
+
+Streaming everywhere: original audio decode -> ring buffer -> 186ms mix blocks
+-> AAC; voice WAVs read by block; video decode/GL/encode frame by frame;
+save copies in 1MB blocks with size verify. No whole video/audio in RAM.
+Checkpoints: ASR listen resume, translate partial, voice cache, render
+audio/video stage. Cancel keeps checkpoints, deletes partial temp only.
+Preflight: temp-space estimate vs free disk, thermal/battery guard dialog,
+elapsed + ETA progress, thumbnail cache, LRU cache prune.
+
+Kept: live preview direct edit (preview=export), done sound at 100%,
+natural Edge Piseth/Sreymom + labelled Google fallback, realtime in-app
+update popup + direct download/install. SFX = original ducked 12% (not Demucs).
+Voice + translate need internet; ASR model 25MB downloads once (resumable),
+then listening offline.

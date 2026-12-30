@@ -4,51 +4,67 @@ import android.net.Uri;import android.os.*;import android.provider.Settings;impo
 import org.json.*;import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;import java.util.*;
 
-// Realtime in-app update: check on launch (throttled) + manual CHECK UPDATE
-// (bypasses throttle/snooze/skip) -> popup -> download in app with progress
-// -> install via FileProvider content URI. No popup when already latest.
+// Realtime in-app update v3.3: EVERY check reads BOTH version.json AND
+// GitHub Releases latest, then picks the highest versionCode/tag. This fixes
+// the stale-version.json trap (old version.json equal/older than installed
+// used to hide a newer Release forever). Manual CHECK always runs; launch
+// auto-check is throttled to 10 min (GitHub API rate limit), never 6h.
 public class UpdateManager {
  public interface Host{void log(String s);void toast(String s);boolean busy();}
- public static final int CURRENT_CODE=12;
- public static final String CURRENT_NAME="3.0";
+ public static final int CURRENT_CODE=15;
+ public static final String CURRENT_NAME="3.3";
  public static final String DEFAULT_VERSION_URL=
   "https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json";
  public static final String RELEASES_URL=
   "https://api.github.com/repos/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/latest";
- static final long AUTO_THROTTLE_MS=6L*60*60*1000;   // auto-check at most every 6h
+ static final long AUTO_THROTTLE_MS=10L*60*1000;   // launch auto-check at most every 10 min; manual always
  static final long LATER_SNOOZE_MS=24L*60*60*1000;   // Later = remind in 24h
  final Activity act;final SharedPreferences prefs;final Host host;
+ final int curCode;final String curName; // real installed version, never stale constants
  volatile boolean downloading=false,cancelDownload=false,checking=false;
  File pendingApk=null;boolean awaitingInstallPermission=false;
 
- static class Info{int code=0;String name="",url="",changelog="",sha256="";long size=0;boolean force=false;
-  String key(){return code>0?("c"+code):("v"+name);}}
+ static class Info{int code=0;String name="",url="",changelog="",sha256="",source="";long size=0;boolean force=false;
+  String key(){return code>0?("c"+code):("v"+name);}
+  String label(){return "v"+name+(code>0?" ("+code+")":"")+" via "+source;}}
 
- public UpdateManager(Activity a,SharedPreferences p,Host h){act=a;prefs=p;host=h;}
+ public UpdateManager(Activity a,SharedPreferences p,Host h){act=a;prefs=p;host=h;
+  int c=CURRENT_CODE;String n=CURRENT_NAME;
+  try{android.content.pm.PackageInfo pi=a.getPackageManager().getPackageInfo(a.getPackageName(),0);
+   c=(int)(Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode);
+   if(pi.versionName!=null&&!pi.versionName.isEmpty())n=pi.versionName;
+  }catch(Exception ignored){}
+  curCode=c;curName=n;}
  int dp(int v){return (int)(v*act.getResources().getDisplayMetrics().density);}
  String updateUrl(){String u=prefs.getString("update_url","").trim();return u.isEmpty()?DEFAULT_VERSION_URL:u;}
  boolean usingDefault(){return prefs.getString("update_url","").trim().isEmpty();}
 
  public void checkOnLaunch(){
   long last=prefs.getLong("update_last_check",0);
-  if(System.currentTimeMillis()-last<AUTO_THROTTLE_MS){host.log("Update: auto-check throttled (manual CHECK UPDATE bypasses).");return;}
+  long ago=System.currentTimeMillis()-last;
+  if(last>0&&ago<AUTO_THROTTLE_MS){host.log("Update: installed v"+curName+" ("+curCode+") · auto-check throttled "+(ago/1000)+"s/600s — tap CHECK UPDATE NOW for realtime both-source check.");return;}
   check(false);
  }
  public void check(final boolean manual){
   if(checking){if(manual)host.toast("Checking update…");return;}
   checking=true;
   prefs.edit().putLong("update_last_check",System.currentTimeMillis()).apply();
-  if(manual)host.log("Update: checking "+updateUrl());
+  host.log("Update check ("+(manual?"manual":"launch")+"): installed v"+curName+" ("+curCode+") · reading BOTH version.json + GitHub Releases latest…");
   new Thread(()->{
-   Info info=null;String err=null;
-   try{info=fetchVersionJson(updateUrl());}
-   catch(Exception e){err=shortMsg(e);}
-   if(info==null&&usingDefault()){
-    try{info=fetchLatestRelease();if(info!=null)err=null;}
-    catch(Exception e){if(err==null)err=shortMsg(e);}
-   }
-   final Info fi=info;final String fe=err;
-   act.runOnUiThread(()->{checking=false;onResult(fi,fe,manual);});
+   // BOTH sources, in parallel, every time — never version.json-only.
+   final Info[] box=new Info[2];final String[] errs=new String[2];
+   Thread t1=new Thread(()->{try{box[0]=fetchVersionJson(updateUrl());}catch(Exception e){errs[0]=shortMsg(e);}});
+   Thread t2=new Thread(()->{try{box[1]=fetchLatestRelease();}catch(Exception e){errs[1]=shortMsg(e);}});
+   t1.start();t2.start();
+   try{t1.join(30000);t2.join(30000);}catch(InterruptedException ignored){}
+   Info info=pickHighest(box[0],box[1]);
+   String diag="installed v"+curName+" ("+curCode+")"
+    +" · version.json="+(box[0]!=null?box[0].label():"ERROR "+errs[0])
+    +" · releases="+(box[1]!=null?box[1].label():"ERROR "+errs[1])
+    +" · chosen="+(info!=null?info.label():"none");
+   String err=info==null?("version.json: "+errs[0]+" · releases: "+errs[1]):null;
+   final Info fi=info;final String fe=err;final String fd=diag;
+   act.runOnUiThread(()->{checking=false;host.log("Update diag: "+fd);onResult(fi,fe,manual);});
   }).start();
  }
  void onResult(Info info,String err,boolean manual){
@@ -58,21 +74,49 @@ public class UpdateManager {
    return;
   }
   if(!isNewer(info)){
-   host.log("Update: up to date (v"+CURRENT_NAME+" is latest published v"+info.name+").");
-   if(manual)host.toast("✅ Up to date — v"+CURRENT_NAME+" is latest.");
+   host.log("Update: up to date — installed v"+curName+" ("+curCode+") · latest "+info.label()+". No popup (correct).");
+   if(manual)host.toast("✅ Up to date — installed v"+curName+" · latest v"+info.name+" ("+info.source+")");
    return; // no popup when latest
   }
+  // A version newer than the one skipped/snoozed must popup again: clear stale skip/snooze.
+  String skipped=prefs.getString("update_skipped",""),snoozed=prefs.getString("update_snooze_key","");
+  if((!skipped.isEmpty()&&!skipped.equals(info.key()))||(!snoozed.isEmpty()&&!snoozed.equals(info.key()))){
+   prefs.edit().remove("update_skipped").remove("update_snooze_key").remove("update_snooze_until").apply();
+   host.log("Update: "+info.label()+" is newer than skipped/snoozed ("+skipped+"/"+snoozed+") — skip/snooze cleared.");
+  }
   if(!manual){
-   if(info.key().equals(prefs.getString("update_skipped",""))){host.log("Update v"+info.name+" skipped by you.");return;}
+   if(info.key().equals(prefs.getString("update_skipped",""))){host.log("Update "+info.label()+" skipped by you — CHECK UPDATE NOW still shows it.");return;}
    if(System.currentTimeMillis()<prefs.getLong("update_snooze_until",0)
-      &&info.key().equals(prefs.getString("update_snooze_key",""))){host.log("Update v"+info.name+" snoozed (Later).");return;}
-   if(host.busy()){host.log("Update v"+info.name+" available — popup after job (or tap CHECK UPDATE).");return;}
+      &&info.key().equals(prefs.getString("update_snooze_key",""))){host.log("Update "+info.label()+" snoozed (Later) — CHECK UPDATE NOW still shows it.");return;}
+   if(host.busy()){host.log("Update "+info.label()+" available — popup after job (or tap CHECK UPDATE NOW).");return;}
   }
   showPopup(info);
  }
  boolean isNewer(Info i){
-  if(i.code>0)return i.code>CURRENT_CODE;
-  return compareSemver(i.name,CURRENT_NAME)>0;
+  if(i.code>0&&curCode>0)return i.code>curCode;
+  return compareSemver(i.name,curName)>0;
+ }
+ // Highest of the two sources: versionCode when both have it, else semver tag/name.
+ // Tie -> version.json (carries sha256/size/force). Same-version metadata is merged.
+ static Info pickHighest(Info a,Info b){
+  if(a==null)return b;if(b==null)return a;
+  int cmp=compareInfo(a,b);
+  Info win=cmp>=0?a:b,other=cmp>=0?b:a;
+  if(compareSemver(win.name,other.name)==0){ // same version: fill gaps from the other source
+   if(win.sha256.isEmpty())win.sha256=other.sha256;
+   if(win.size<=0)win.size=other.size;
+   if(win.changelog.isEmpty())win.changelog=other.changelog;
+   if(other.force)win.force=true;
+   if(win.code<=0)win.code=other.code;
+  }
+  return win;
+ }
+ static int compareInfo(Info a,Info b){
+  if(a.code>0&&b.code>0&&a.code!=b.code)return a.code<b.code?-1:1;
+  int v=compareSemver(a.name,b.name);
+  if(v!=0)return v;
+  if(a.code!=b.code)return a.code<b.code?-1:1;
+  return 0;
  }
  static int compareSemver(String a,String b){
   int[] x=parseVer(a),y=parseVer(b);
@@ -92,7 +136,7 @@ public class UpdateManager {
   String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis(); // realtime, no cache
   HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
   c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
-  c.setRequestProperty("User-Agent","NPRO-Dub/"+CURRENT_NAME+" Android");
+  c.setRequestProperty("User-Agent","NPRO-Dub/"+curName+" Android");
   c.setRequestProperty("Accept","application/json");
   c.setRequestProperty("Cache-Control","no-cache");
   int code=c.getResponseCode();
@@ -113,7 +157,7 @@ public class UpdateManager {
   i.sha256=j.optString("sha256","").trim().toLowerCase(Locale.US);
   i.force=j.optBoolean("forceUpdate",j.optBoolean("force",false));
   if(i.name.isEmpty()||i.url.isEmpty())throw new IOException("version.json missing version/apkUrl");
-  return i;
+  i.source="version.json";return i;
  }
  Info fetchLatestRelease()throws Exception{
   JSONObject j=new JSONObject(httpGet(RELEASES_URL));
@@ -125,11 +169,14 @@ public class UpdateManager {
    JSONObject a=assets.getJSONObject(k);
    String n=a.optString("name","");
    if(n.toLowerCase(Locale.US).endsWith(".apk")){
-    i.url=a.optString("browser_download_url","");i.size=a.optLong("size",0);break;
+    i.url=a.optString("browser_download_url","");i.size=a.optLong("size",0);
+    String dg=a.optString("digest","").trim().toLowerCase(Locale.US);
+    if(dg.startsWith("sha256:"))i.sha256=dg.substring(7);
+    break;
    }
   }
   if(i.name.isEmpty()||i.url.isEmpty())throw new IOException("latest GitHub Release has no APK asset");
-  return i;
+  i.source="GitHub Releases";return i;
  }
 
  GradientDrawable gd(int c,int r,int stroke){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(r));if(stroke!=0)g.setStroke(dp(1),stroke);return g;}
@@ -149,7 +196,8 @@ public class UpdateManager {
   LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);
   box.setBackground(gd(0xFF141924,20,0xFF2A3040));box.setPadding(dp(20),dp(18),dp(20),dp(14));
   box.addView(tv("🚀  UPDATE AVAILABLE",20,Color.WHITE,true));
-  box.addView(tv("NPRO Dub  v"+CURRENT_NAME+"  →  v"+info.name,16,0xFFFF3B53,true));
+  box.addView(tv("NPRO Dub  v"+curName+" ("+curCode+")  →  v"+info.name+(info.code>0?" ("+info.code+")":""),16,0xFFFF3B53,true));
+  box.addView(tv("Source: "+info.source+" · checked version.json + Releases, picked highest",12,0xFF8E9AA8,false));
   box.addView(tv("Download size: "+mb(info.size)+(info.force?"   ·   required update":""),13,0xFF8E9AA8,false));
   ScrollView sv=new ScrollView(act);
   TextView cl=tv(info.changelog.isEmpty()?"New version ready bro.":info.changelog,14,0xFFF4F6F8,false);
@@ -175,7 +223,7 @@ public class UpdateManager {
   dlg[0]=new AlertDialog.Builder(act).setView(box).setCancelable(!info.force).create();
   if(dlg[0].getWindow()!=null)dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
   dlg[0].show();
-  host.log("Update popup: v"+CURRENT_NAME+" → v"+info.name+" ("+mb(info.size)+")");
+  host.log("Update popup: installed v"+curName+" ("+curCode+") → "+info.label()+" ("+mb(info.size)+")");
  }
 
  void download(final Info info){
@@ -243,7 +291,7 @@ public class UpdateManager {
   for(int hop=0;hop<6;hop++){
    HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
    c.setConnectTimeout(20000);c.setReadTimeout(30000);c.setInstanceFollowRedirects(false);
-   c.setRequestProperty("User-Agent","NPRO-Dub/"+CURRENT_NAME+" Android");
+   c.setRequestProperty("User-Agent","NPRO-Dub/"+curName+" Android");
    int code=c.getResponseCode();
    if(code==301||code==302||code==303||code==307||code==308){
     String loc=c.getHeaderField("Location");c.disconnect();
