@@ -9,7 +9,7 @@ import java.util.*;
     top handle rotates, two fingers pinch-scale + rotate. */
 public class EditorView extends View {
  public interface Host{
-  void onSelect(int idx);void onChanged(boolean commit);void onDoubleTap(int idx);void onLongPress(int idx);
+  void onSelect(int idx);void onChanged(boolean commit);void onDoubleTap(int idx);void onLongPress(int idx);default void onEmptyTap(){}
  }
  public List<Layer> layers=new ArrayList<>();
  public int selected=-1;public boolean safeZone=false;
@@ -160,6 +160,7 @@ public class EditorView extends View {
    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:{
     removeCallbacks(longPress);guideX=-1;guideY=-1;
     boolean wasMode=mode!=M_NONE;mode=M_NONE;
+    if(ev.getActionMasked()==MotionEvent.ACTION_UP&&!moved&&!longFired&&selected<0){if(host!=null)host.onEmptyTap();}
     if(ev.getActionMasked()==MotionEvent.ACTION_UP&&!moved&&!longFired&&selected>=0){
      long now=System.currentTimeMillis();
      if(now-lastTapAt<350){lastTapAt=0;if(host!=null)host.onDoubleTap(selected);}

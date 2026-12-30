@@ -1,9 +1,9 @@
 {
-  "versionCode": 18,
-  "versionName": "3.6",
-  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.6/NPRO-Chinese-Khmer-Dub-v3.6-ANDROID.apk",
-  "apkSize": 12727475,
-  "sha256": "1f031fdc4193214743f682d890fb9c5bfa962ad976d48ee078115be8166914a6",
+  "versionCode": 19,
+  "versionName": "3.7",
+  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.7/NPRO-Chinese-Khmer-Dub-v3.7-ANDROID.apk",
+  "apkSize": 12731571,
+  "sha256": "a98861ea5394a73213a4f36b8132d8b9609c46bde4c8aaf551584e5988236edb",
   "forceUpdate": false,
-  "changelog": "v3.6 BACKGROUND DEEP FIX: pipeline moved OUT of Activity into foreground JobService executor (application context only), offscreen EGL pbuffer render, wake+wifi lock, notification heartbeat every 2s (% + stage + elapsed, stall labelled), render % mapped so it moves during encode (was stuck 62), auto-save Downloads/NPRO-Dub + DONE sound notification, checkpoint RESUME. Leave app / screen off and dub continues. v3.5 realtime popup + editor/blur/one-watermark kept."
+  "changelog": "v3.7 AUDIO STALL + PREVIEW PLAY + EZ SETTINGS: original SFX pre-decoded to PCM cache checkpoint with fresh-codec retry x2, if decode fails labelled Khmer-only fallback and render CONTINUES (never stops whole job), bounded codec feed+drain, heartbeat time/frame. Preview: real Play/Pause button + seek bar/time, tap empty preview play-pause, tap layer edit, double-tap style. EZ settings: full labels no clipping, advanced editor collapsed. Background service/updater/editor/blur/one watermark kept."
 }

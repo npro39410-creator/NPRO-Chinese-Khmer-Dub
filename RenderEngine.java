@@ -337,13 +337,14 @@ public class RenderEngine {
  class OriginalPcm{
   MediaExtractor ex;MediaCodec dec;int inSr=44100,inCh=2;boolean inDone=false,outDone=false,available=false;
   float[] ring;int head=0,count=0;double pos=0;long lastProgressAt=System.currentTimeMillis();
-  OriginalPcm(Uri src)throws Exception{
+  OriginalPcm(Uri src)throws Exception{this(src,0);}
+  OriginalPcm(Uri src,long seekMs)throws Exception{
    ex=new MediaExtractor();ex.setDataSource(ctx,src,null);
    int track=-1;MediaFormat fmt=null;
    for(int i=0;i<ex.getTrackCount();i++){MediaFormat ff=ex.getTrackFormat(i);String mime=ff.getString(MediaFormat.KEY_MIME);
     if(mime!=null&&mime.startsWith("audio/")){track=i;fmt=ff;break;}}
    if(track<0){available=false;outDone=true;ring=new float[4];return;}
-   ex.selectTrack(track);available=true;
+   ex.selectTrack(track);available=true;if(seekMs>0)ex.seekTo(seekMs*1000,MediaExtractor.SEEK_TO_CLOSEST_SYNC);
    inSr=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
    inCh=fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT):2;
    dec=MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
@@ -367,9 +368,9 @@ public class RenderEngine {
   boolean pull()throws Exception{
    if(outDone||dec==null)return false;
    if(cb.cancelled())throw new Exception("Cancelled");
-   if(System.currentTimeMillis()-lastProgressAt>90000)
-    throw new Exception("Original audio decode stalled 90s — checkpoint kept");
-   for(int feed=0;feed<4&&!inDone;feed++){
+   if(System.currentTimeMillis()-lastProgressAt>20000)
+    throw new Exception("Original audio decode stalled 20s");
+   for(int feed=0;feed<8&&!inDone;feed++){
     int idx=dec.dequeueInputBuffer(0);if(idx<0)break;
     ByteBuffer b=dec.getInputBuffer(idx);
     if(b==null){dec.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true;}
@@ -379,14 +380,16 @@ public class RenderEngine {
      else{dec.queueInputBuffer(idx,0,n,Math.max(0,ex.getSampleTime()),0);ex.advance();}}
    }
    MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-   int oidx=dec.dequeueOutputBuffer(info,10000);
+   boolean any=false;
+   for(int drain=0;drain<8;drain++){
+   int oidx=dec.dequeueOutputBuffer(info,any?0:10000);
    if(oidx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
     MediaFormat of=dec.getOutputFormat();
     if(of.containsKey(MediaFormat.KEY_SAMPLE_RATE))inSr=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
     if(of.containsKey(MediaFormat.KEY_CHANNEL_COUNT))inCh=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-    return true;
+    any=true;continue;
    }
-   if(oidx<0)return false;
+   if(oidx<0)break;
    boolean eos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
    if(info.size>0){
     ByteBuffer b=dec.getOutputBuffer(oidx);
@@ -398,9 +401,10 @@ public class RenderEngine {
       push(l,r);}
      lastProgressAt=System.currentTimeMillis();}
    }
-   dec.releaseOutputBuffer(oidx,false);
-   if(eos)outDone=true;
-   return true;
+   dec.releaseOutputBuffer(oidx,false);any=true;
+   if(eos){outDone=true;break;}
+   }
+   return any;
   }
   /** Fill stereo float block at target SR; silence after source ends. */
   void fill(float[] out,int frames,int targetSr,float gain)throws Exception{
@@ -467,8 +471,49 @@ public class RenderEngine {
   }
   void close(){try{if(raf!=null)raf.close();}catch(Exception ignored){}raf=null;ok=false;}
  }
+
+ static String fmtMs(long ms){long sec=Math.max(0,ms/1000);return String.format(Locale.US,"%d:%02d",sec/60,sec%60);}
+ /** Pre-decode original audio to PCM cache checkpoint (44100 stereo s16).
+     Fresh-codec retry x2 from last written time; total failure = null =>
+     labelled Khmer-only fallback, job never stops for SFX. */
+ File predecodeOriginal(Uri src,File out,long durMs){
+  File cache=new File(out.getParentFile(),"orig_pcm_cache.raw");
+  File meta=new File(out.getParentFile(),"orig_pcm_cache.txt");
+  String key=src+"|"+durMs+"|v37";
+  long expect=Math.max(0,durMs/1000)*44100L*4L;
+  try{if(cache.exists()&&meta.exists()&&new String(java.nio.file.Files.readAllBytes(meta.toPath()),"UTF-8").equals(key)
+    &&cache.length()>=expect*0.9&&cache.length()>0){prog(6,"Original SFX cache checkpoint reuse ("+(cache.length()/1048576)+"MB)");return cache;}}catch(Exception ig){}
+  long totalFrames=Math.max(44100,Math.round(durMs/1000.0*44100));
+  long pos=0;int fails=0;
+  try(FileOutputStream fos=new FileOutputStream(cache)){
+   float[] block=new float[8192*2];
+   while(pos<totalFrames){
+    if(cb.cancelled())return null;
+    OriginalPcm p=null;
+    try{p=new OriginalPcm(src,pos*1000L/44100);
+     if(!p.available){prog(6,"No original audio track — Khmer-only (labelled)");cache.delete();return null;}
+     while(pos<totalFrames){
+      int frames=(int)Math.min(8192,totalFrames-pos);
+      p.fill(block,frames,44100,1f);
+      byte[] rb=new byte[frames*4];
+      for(int i=0;i<frames*2;i++){short v=(short)(Math.max(-1f,Math.min(1f,block[i]))*32767);rb[i*2]=(byte)v;rb[i*2+1]=(byte)(v>>8);}
+      fos.write(rb);pos+=frames;fails=0;
+      prog(5+(int)(3.0*pos/Math.max(1,totalFrames)),"Decoding original SFX "+fmtMs(pos*1000L/44100)+"/"+fmtMs(durMs)+" · frame "+pos);
+      if(p.outDone&&pos<totalFrames){ // pad silence to duration
+       byte[] z=new byte[8192*4];while(pos<totalFrames){int f2=(int)Math.min(8192,totalFrames-pos);fos.write(z,0,f2*4);pos+=f2;}break;}
+     }
+    }catch(Exception e){
+     if(cb.cancelled())return null;
+     fails++;prog(6,"Original audio decode failed ("+e.getMessage()+") — fresh codec retry "+fails+"/2 at "+fmtMs(pos*1000L/44100));
+     if(fails>2){prog(6,"Original SFX unavailable — Khmer-only fallback, render continues (labelled)");cache.delete();return null;}
+    }finally{if(p!=null)p.close();}
+   }
+  }catch(Exception e){prog(6,"Original SFX cache failed — Khmer-only fallback (labelled)");cache.delete();return null;}
+  writeText(meta,key);prog(8,"Original SFX decoded cache ready");return cache;
+ }
  void encodeAudio(Uri src,List<Line> lines,boolean sfx,float duck,File out,long durMs)throws Exception{
   prog(5,"Mixing Khmer voice + SFX (streaming blocks)");
+  File origCache=sfx?predecodeOriginal(src,out,durMs):null;
   final int SR=44100;
   long totalFrames=Math.max(SR,Math.round(durMs/1000.0*SR)+SR/2);
   List<Line> sorted=new ArrayList<>(lines);
@@ -477,9 +522,9 @@ public class RenderEngine {
   for(Line l:sorted){WavLine w=new WavLine(l,SR);
    if(w.ok)wavs.add(w);
    else if(l.wav!=null)prog(6,"Skipped corrupt voice line (labelled): "+l.wav.getName());}
-  OriginalPcm orig=null;MediaCodec enc=null;MediaMuxer mux=null;boolean started=false;
+  RandomAccessFile origRaf=null;MediaCodec enc=null;MediaMuxer mux=null;boolean started=false;
   try{
-   if(sfx)orig=new OriginalPcm(src);
+   origRaf=origCache!=null?new RandomAccessFile(origCache,"r"):null;
    MediaFormat f=MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,SR,2);
    f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);
    f.setInteger(MediaFormat.KEY_BIT_RATE,128000);f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,65536);
@@ -503,8 +548,10 @@ public class RenderEngine {
        enc.queueInputBuffer(idx,0,0,pos*1000000L/SR,MediaCodec.BUFFER_FLAG_END_OF_STREAM);eosQueued=true;
       }else{
        int frames=(int)Math.min(BLOCK,totalFrames-pos);
-       if(orig!=null)orig.fill(mix,frames,SR,duck);
-       else Arrays.fill(mix,0,frames*2,0f);
+       Arrays.fill(mix,0,frames*2,0f);
+       if(origRaf!=null){try{byte[] rb=new byte[frames*4];origRaf.seek(pos*4L);int rn=origRaf.read(rb);
+         for(int i=0;i<frames*2;i++){int o=i*2;if(o+1<rn)mix[i]=((short)((rb[o]&0xff)|(rb[o+1]<<8))/32768f)*duck;}}
+        catch(Exception oe){prog(7,"Original SFX cache read failed — Khmer-only fallback (labelled)");try{origRaf.close();}catch(Exception ig){}origRaf=null;}}
        while(wavIdx<wavs.size()&&wavs.get(wavIdx).startFrame<pos+frames)active.add(wavs.get(wavIdx++));
        Iterator<WavLine> it=active.iterator();
        while(it.hasNext()){WavLine w=it.next();
@@ -516,11 +563,12 @@ public class RenderEngine {
         b.putShort((short)(v*32767));}
        enc.queueInputBuffer(idx,0,frames*4,pos*1000000L/SR,0);
        pos+=frames;
-       prog(8+(int)(24.0*pos/Math.max(1,totalFrames)),"Encoding audio (streaming)");
+       prog(8+(int)(24.0*pos/Math.max(1,totalFrames)),"Encoding audio "+fmtMs(pos*1000L/SR)+"/"+fmtMs(totalFrames*1000L/SR)+" · frame "+pos+(origCache==null&&sfx?" · Khmer-only SFX fallback":""));
       }
      }
     }
-    int oidx=enc.dequeueOutputBuffer(info,5000);
+    for(int drain=0;drain<16&&!done;drain++){
+    int oidx=enc.dequeueOutputBuffer(info,drain==0?5000:0);
     if(oidx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
      if(!started){mt=mux.addTrack(enc.getOutputFormat());mux.start();started=true;}}
     else if(oidx>=0){
@@ -530,6 +578,8 @@ public class RenderEngine {
       if(b!=null){b.position(info.offset);b.limit(info.offset+info.size);mux.writeSampleData(mt,b,info);}}
      enc.releaseOutputBuffer(oidx,false);
      if(eos)done=true;}
+    else if(oidx<0)break;
+    }
    }
    if(!started)throw new Exception("Audio encoder produced no output (codec)");
   }catch(Exception e){
@@ -538,7 +588,7 @@ public class RenderEngine {
    throw e;
   }finally{
    for(WavLine w:wavs)w.close();
-   if(orig!=null)orig.close();
+   try{if(origRaf!=null)origRaf.close();}catch(Exception ig){}
    safeStopRelease(enc);safeMux(mux,started);
   }
  }

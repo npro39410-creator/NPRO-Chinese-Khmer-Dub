@@ -18,7 +18,7 @@ public class MainActivity extends Activity {
  boolean doneAlertPlayed=false,errorAlertPlayed=false; Button naturalBtn,balancedBtn,autoBtn,smoothBtn,balancedRenderBtn,qualityBtn; boolean naturalVoice=true; int renderMode=3;
  TextView perfTxt; ImageView thumbView; EditorView editor; java.util.List<Layer> layers=new ArrayList<>(); int selLayer=-1;
  java.util.Deque<String> undoStack=new ArrayDeque<>(),redoStack=new ArrayDeque<>(); LinearLayout nudgeBar; boolean safeZoneOn=false; Button undoBtn,redoBtn; PerfEngine.Probe lastProbe=null; PerfEngine.Profile lastProfile=null;
- long jobStartAt=0; static volatile java.util.concurrent.ExecutorService activePool=null; long lastJobSaveAt=0; Switch sfxSw,coverSw,subSw; ProgressBar bar; Button oneClick,dlBtn;
+ long jobStartAt=0; static volatile java.util.concurrent.ExecutorService activePool=null; long lastJobSaveAt=0; Switch sfxSw,coverSw,subSw; SeekBar seekBar; TextView seekTxt; boolean seekScrub=false; ProgressBar bar; Button oneClick,dlBtn;
  Uri videoUri; String videoName=""; boolean sreymom=false,working=false,asrConsent=false;String lastLogMsg="";long lastLogAt=0; static volatile boolean cancelFlag=false; File lastOut=null; SpeechRecognizer recognizer;
  TextToSpeech tts; boolean ttsReady=false; Handler handler=new Handler(Looper.getMainLooper());
  int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
@@ -272,7 +272,7 @@ public class MainActivity extends Activity {
  // ---------- v3.2 LIVE EDITOR PRO ----------
  Button toolBtn(LinearLayout parent,String label,View.OnClickListener cb){
   Button b=new Button(this);b.setText(label);b.setTextSize(13);b.setTypeface(Typeface.DEFAULT_BOLD);
-  b.setTextColor(Color.WHITE);b.setBackground(gd(PANEL2,14,LINE));
+  b.setTextColor(Color.WHITE);b.setBackground(gd(PANEL2,14,LINE));b.setAllCaps(false);b.setSingleLine(true);b.setPadding(dp(2),0,dp(2),0);b.setMinWidth(0);b.setMinimumWidth(0);
   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(50),1);p.setMargins(dp(2),dp(4),dp(2),dp(4));
   b.setLayoutParams(p);b.setOnClickListener(cb);parent.addView(b);return b;}
  java.util.List<Layer> defaultLayers(){
@@ -569,6 +569,14 @@ public class MainActivity extends Activity {
   if(zhText!=null)prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).putString("log_save",logTxt.getText().toString()).apply();
   buildUi();
  }
+ void togglePlay(){if(videoUri==null){pickVideo();return;}
+  if(video.isPlaying()){video.pause();((TextView)playOverlay).setText("▶");playOverlay.setVisibility(View.VISIBLE);}
+  else{if(thumbView!=null)thumbView.setVisibility(View.GONE);video.start();((TextView)playOverlay).setText("❚❚");playOverlay.setVisibility(View.VISIBLE);
+   handler.postDelayed(()->{if(video!=null&&video.isPlaying())playOverlay.setVisibility(View.GONE);},900);}}
+ void tickSeek(){if(video==null||seekBar==null)return;try{int d=video.getDuration(),p=video.getCurrentPosition();
+  if(d>0&&!seekScrub)seekBar.setProgress((int)(1000L*p/d));
+  seekTxt.setText(fmtClock(p)+" / "+fmtClock(Math.max(0,d))+(video.isPlaying()?"  ▶":"  ❚❚"));}catch(Exception ig){}
+  handler.postDelayed(this::tickSeek,500);}
  void buildUi(){
   int widthDp=getResources().getConfiguration().screenWidthDp;
   int heightDp=getResources().getConfiguration().screenHeightDp;
@@ -581,7 +589,7 @@ public class MainActivity extends Activity {
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   TextView n=tv("N",28,Color.WHITE,true);n.setGravity(Gravity.CENTER);n.setBackground(grad());n.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));head.addView(n);
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.6 ANDROID FULL",13,MUT,false));
+  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.7 ANDROID FULL",13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   readyPill=tv("● READY",14,GREEN,true);readyPill.setPadding(dp(14),dp(8),dp(14),dp(8));readyPill.setBackground(gd(0xFF0E2A20,24,0xFF14532D));head.addView(readyPill);root.addView(head);
   // steps
@@ -613,19 +621,34 @@ public class MainActivity extends Activity {
    public void onSelect(int idx){selLayer=idx;refreshEditor();}
    public void onChanged(boolean commit){saveLayers();refreshEditor();}
    public void onDoubleTap(int idx){selLayer=idx;editLayerStyle(idx);}
-   public void onLongPress(int idx){selLayer=idx;showLayerMenu(idx);}};
+   public void onLongPress(int idx){selLayer=idx;showLayerMenu(idx);}
+   public void onEmptyTap(){togglePlay();}};
   videoBox.addView(editor,new FrameLayout.LayoutParams(-1,-1));
   playOverlay=tv("▶",34,Color.WHITE,true);((TextView)playOverlay).setGravity(Gravity.CENTER);
   FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(dp(78),dp(78));pp.gravity=Gravity.CENTER;videoBox.addView(playOverlay,pp);
   vf.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{if(r-l!=or-ol)updatePreviewGeometry();});
-  playOverlay.setClickable(false);if(editor!=null)editor.bringToFront();vf.setOnClickListener(v->{if(videoUri==null){pickVideo();return;}if(video.isPlaying()){video.pause();playOverlay.setVisibility(View.VISIBLE);if(thumbView!=null&&thumbView.getDrawable()!=null)thumbView.setVisibility(View.VISIBLE);}else{video.start();playOverlay.setVisibility(View.GONE);if(thumbView!=null)thumbView.setVisibility(View.GONE);}});
+  playOverlay.setBackground(gd(0xAA111111,40,0));playOverlay.setClickable(true);playOverlay.bringToFront();
+  playOverlay.setOnClickListener(v->togglePlay());
+  video.setOnCompletionListener(mp->{((TextView)playOverlay).setText("▶");playOverlay.setVisibility(View.VISIBLE);});
   root.addView(vf);
+  LinearLayout seekRow=new LinearLayout(this);seekRow.setOrientation(LinearLayout.HORIZONTAL);seekRow.setGravity(Gravity.CENTER_VERTICAL);
+  Button playBtn=new Button(this);playBtn.setText("▶ Play");playBtn.setAllCaps(false);playBtn.setTypeface(Typeface.DEFAULT_BOLD);
+  playBtn.setTextColor(Color.WHITE);playBtn.setBackground(grad());playBtn.setPadding(dp(6),0,dp(6),0);playBtn.setMinWidth(0);
+  playBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(92),dp(52)));playBtn.setOnClickListener(v->togglePlay());seekRow.addView(playBtn);
+  seekBar=new SeekBar(this);seekBar.setMax(1000);
+  seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onProgressChanged(SeekBar b,int p,boolean u){if(u&&video!=null&&video.getDuration()>0)video.seekTo((int)(video.getDuration()*p/1000L));}
+   public void onStartTrackingTouch(SeekBar b){seekScrub=true;}
+   public void onStopTrackingTouch(SeekBar b){seekScrub=false;}});
+  seekRow.addView(seekBar,new LinearLayout.LayoutParams(0,dp(52),1));
+  seekTxt=tv("0:00 / 0:00",13,TXT,true);seekRow.addView(seekTxt);root.addView(seekRow);
+  handler.postDelayed(this::tickSeek,600);
   fileTxt=tv("No video yet — tap IMPORT VIDEO",13,MUT,false);fileTxt.setGravity(Gravity.CENTER);root.addView(fileTxt);
-  overlayHint=tv("Tap cover / subtitle / watermark in preview to edit directly",12,MUT,false);
+  overlayHint=tv("▶ Play button / tap empty preview = play-pause · tap layer = edit · double-tap layer = style",12,MUT,false);
   overlayHint.setGravity(Gravity.CENTER);overlayHint.setPadding(dp(8),dp(6),dp(8),dp(2));root.addView(overlayHint);
   overlayBar=new LinearLayout(this);overlayBar.setOrientation(LinearLayout.HORIZONTAL);overlayBar.setVisibility(View.VISIBLE);
   String[] barNames={"✎ Style","☰ Layers","+ Text","+ Logo","✓ Done"};
-  for(int i=0;i<barNames.length;i++){final int bi=i;Button bb=new Button(this);bb.setText(barNames[i]);bb.setTextSize(13);
+  for(int i=0;i<barNames.length;i++){final int bi=i;Button bb=new Button(this);bb.setText(barNames[i]);bb.setTextSize(12);bb.setAllCaps(false);bb.setSingleLine(true);bb.setPadding(dp(2),0,dp(2),0);bb.setMinWidth(0);bb.setMinimumWidth(0);
    bb.setTypeface(Typeface.DEFAULT_BOLD);bb.setTextColor(Color.WHITE);bb.setBackground(gd(bi==0?RED:PANEL2,14,LINE));
    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(50),1);p.setMargins(dp(2),dp(4),dp(2),dp(4));bb.setLayoutParams(p);
    bb.setOnClickListener(v->{if(bi==0){if(selLayer<0)toast("Tap a layer in preview first bro");else editLayerStyle(selLayer);}
@@ -641,21 +664,26 @@ public class MainActivity extends Activity {
    toast("Safe zone "+(safeZoneOn?"ON":"OFF"));});
   toolBtn(bar2,"★ Presets",v->showPresetsDialog());
   toolBtn(bar2,"↺ Reset all",v->{pushUndo();layers=defaultLayers();selLayer=-1;saveLayers();refreshEditor();log("Layers reset to default.");});
-  root.addView(bar2);
+  Button advBtn=bigBtn("⚙  Advanced editor (Undo / Safe / Presets / Nudge)",false);
+  bar2.setVisibility(View.GONE);root.addView(advBtn);root.addView(bar2);
   nudgeBar=new LinearLayout(this);nudgeBar.setOrientation(LinearLayout.HORIZONTAL);nudgeBar.setGravity(Gravity.CENTER);
   nudgeBar.addView(tv("Nudge ",12,MUT,true));
   String[] nudges={"◀","▲","▼","▶","◎ Center"};
   for(int i=0;i<nudges.length;i++){final int ni=i;Button nb=new Button(this);nb.setText(nudges[i]);
    nb.setTextColor(Color.WHITE);nb.setBackground(gd(PANEL2,12,LINE));nb.setTextSize(14);
-   LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(ni==4?dp(96):dp(56),dp(46));
+   nb.setAllCaps(false);nb.setSingleLine(true);nb.setPadding(dp(2),0,dp(2),0);nb.setMinWidth(0);nb.setMinimumWidth(0);
+   LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,dp(46),ni==4?1.6f:1f);
    np.setMargins(dp(2),dp(3),dp(2),dp(3));nb.setLayoutParams(np);
    nb.setOnClickListener(v->nudgeLayer(ni));nudgeBar.addView(nb);}
-  root.addView(nudgeBar);
+  nudgeBar.setVisibility(View.GONE);root.addView(nudgeBar);
+  advBtn.setOnClickListener(v->{boolean show=bar2.getVisibility()!=View.VISIBLE;
+   bar2.setVisibility(show?View.VISIBLE:View.GONE);nudgeBar.setVisibility(show?View.VISIBLE:View.GONE);
+   advBtn.setText(show?"⚙  Hide advanced editor":"⚙  Advanced editor (Undo / Safe / Presets / Nudge)");});
   TextView kh=tv("ពិភពរឿងភាគថ្មីៗ",19,TXT,true);kh.setGravity(Gravity.CENTER);kh.setPadding(0,dp(10),0,dp(2));root.addView(kh);
   Button imp=bigBtn("+  IMPORT VIDEO",true);imp.setOnClickListener(v->pickVideo());root.addView(imp);
   TextView impSub=tv("Tap to replace or upload MP4",12,MUT,false);impSub.setGravity(Gravity.CENTER);root.addView(impSub);
   // voice
-  root.addView(tv("Voice",19,TXT,true));root.addView(tv("Select AI voice talent",13,MUT,false));
+  root.addView(tv("🎙  Voice",19,TXT,true));root.addView(tv("Select AI voice talent",13,MUT,false));
   LinearLayout vr=new LinearLayout(this);vr.setOrientation(LinearLayout.HORIZONTAL);vr.setPadding(0,dp(8),0,dp(4));
   pisethCard=voiceCard("Piseth ♂","Male • Natural AI",false);sreymomCard=voiceCard("Sreymom ♀","Female • Expressive",true);
   vr.addView(pisethCard);vr.addView(sreymomCard);root.addView(vr);refreshVoice();
@@ -686,7 +714,7 @@ public class MainActivity extends Activity {
   root.addView(rr);root.addView(rr2);refreshRenderMode();
   perfTxt=tv("Performance: import a video — AUTO profile + disk/battery check shows here.",12,MUT,false);
   perfTxt.setPadding(dp(4),dp(4),dp(4),dp(4));root.addView(perfTxt);
-  // toggles
+  root.addView(tv("▦  Cover + Subtitle",19,TXT,true));
   sfxSw=toggle(root,"🔊  Khmer + SFX","Keep original background sound & effects",prefs.getBoolean("sfx",true));
   coverSw=toggle(root,"▦  Cover Chinese","Bottom BLUR cover (default) — tap cover in preview → Style to change",prefs.getBoolean("cover",true));
   subSw=toggle(root,"CC  Khmer subtitle","Render hardcoded subtitles on video",prefs.getBoolean("subs",false));
@@ -736,7 +764,7 @@ public class MainActivity extends Activity {
   Button srt=bigBtn("⬇  EXPORT SRT",false);srt.setOnClickListener(v->exportSrt());ph.addView(srt);
   // realtime in-app update
   LinearLayout up=card(colB);up.addView(tv("🚀  APP UPDATE — REALTIME",17,TXT,true));
-  up.addView(tv("Current v3.6 (18). Auto-checks IMMEDIATELY every time you open / return to the app — no waiting, no throttle. Reads BOTH version.json + GitHub Releases, picks highest, popup only when newer. Later/Skip hide only that version; CHECK UPDATE NOW always shows it.",13,MUT,false));
+  up.addView(tv("Current v3.7 (19). Auto-checks IMMEDIATELY every time you open / return to the app — no waiting, no throttle. Reads BOTH version.json + GitHub Releases, picks highest, popup only when newer. Later/Skip hide only that version; CHECK UPDATE NOW always shows it.",13,MUT,false));
   updateStatusTxt=tv(prefs.getString("update_status","Update status: checking on open…"),13,GREEN,true);up.addView(updateStatusTxt);
   Button checkUp=bigBtn("🔄  CHECK UPDATE NOW",true);
   checkUp.setOnClickListener(v->{if(updateMgr!=null)updateMgr.check(true);});up.addView(checkUp);
@@ -754,7 +782,7 @@ public class MainActivity extends Activity {
   up.addView(ur);
   // history + log
   LinearLayout hi=card(colB);hi.addView(tv("🕘  HISTORY / DOWNLOADS",17,TXT,true));historyTxt=tv(prefs.getString("history","No downloads yet."),13,MUT,false);hi.addView(historyTxt);
-  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.6 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
+  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.7 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
   // responsive assembly: phone centered max-width, tablet portrait wider, tablet landscape two-pane
   if(twoPane){
    LinearLayout panes=new LinearLayout(this);panes.setOrientation(LinearLayout.HORIZONTAL);
@@ -802,7 +830,7 @@ public class MainActivity extends Activity {
    .putInt("render_mode",renderMode).apply();}catch(Exception ignored){}}
  void clearJobCheckpoint(){prefs.edit().putBoolean("job_pending",false).remove("job_stage").apply();}
 
- // v3.6: Activity is only a viewer. JobService owns pipeline; sync UI from it/prefs.
+ // v3.7: Activity is only a viewer. JobService owns pipeline; sync UI from it/prefs.
  JobService.Listener jobListener=new JobService.Listener(){
   public void onProgress(int pct,String stage){working=true;jobStartAt=JobService.startedAt;
    showProgress(pct,stage);ui(()->{if(oneClick!=null){oneClick.setEnabled(false);oneClick.setAlpha(.5f);}});}
@@ -1207,7 +1235,7 @@ public class MainActivity extends Activity {
     .setPositiveButton("Continue smooth",(d,w)->phoneDub(true))
     .setNegativeButton("Pause",null).show();
    return;}
-  // v3.6: write immutable job request, hand ownership to JobService executor.
+  // v3.7: write immutable job request, hand ownership to JobService executor.
   // No pipeline thread in Activity: leave app / screen off / rotate cannot stop it.
   working=true;doneAlertPlayed=false;errorAlertPlayed=false;
   setReady("WORKING",RED);setStep(1);
@@ -1230,7 +1258,7 @@ public class MainActivity extends Activity {
    .putString("job_log","").apply();
   JobService.listener=jobListener;
   JobService.startJob(this);
-  log("Background service ON (v3.6) — pipeline runs in service, not Activity. Leave app / screen off, notification heartbeat every 2s + STOP.");
+  log("Background service ON (v3.7) — pipeline runs in service, not Activity. Leave app / screen off, notification heartbeat every 2s + STOP.");
   ui(()->{oneClick.setEnabled(false);oneClick.setAlpha(.5f);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);});
  }
  void saveResult(){if(lastOut==null||!lastOut.exists()){toast("No finished video yet bro");return;}
