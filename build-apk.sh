@@ -19,7 +19,7 @@ fi
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/dex" "$OUT/classes"
 sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.npro.zhkhdub">|' app/src/main/AndroidManifest.xml > "$OUT/AndroidManifest.xml"
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/compiled.zip"
-"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" --manifest "$OUT/AndroidManifest.xml" --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 15 --version-name 3.3 "$OUT/compiled.zip"
+"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" --manifest "$OUT/AndroidManifest.xml" --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 16 --version-name 3.4 "$OUT/compiled.zip"
 # sherpa-onnx Android AAR (official k2-fsa) — download once, arm64 only
 if [ ! -f libs/sherpa-classes.jar ]; then
   mkdir -p libs jniLibs/arm64-v8a
@@ -41,7 +41,7 @@ mkdir -p "$OUT/lib/arm64-v8a" && cp jniLibs/arm64-v8a/*.so "$OUT/lib/arm64-v8a/"
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 PROPS="private/keystore.properties"
 KSF=$(grep '^storeFile=' "$PROPS" | cut -d= -f2-); KSPASS=$(grep '^storePassword=' "$PROPS" | cut -d= -f2-)
-"$BT/apksigner" sign --ks "$KSF" --ks-pass "pass:$KSPASS" --ks-key-alias zhkhdub --key-pass "pass:$KSPASS" --out "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk" | head -4
-"$BT/aapt" dump badging "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk" | head -6
-ls -la "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk"
+"$BT/apksigner" sign --ks "$KSF" --ks-pass "pass:$KSPASS" --ks-key-alias zhkhdub --key-pass "pass:$KSPASS" --out "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk" | head -4
+"$BT/aapt" dump badging "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk" | head -6
+ls -la "$HOME/workspace/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk"

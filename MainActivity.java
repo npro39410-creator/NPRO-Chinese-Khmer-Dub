@@ -18,8 +18,8 @@ public class MainActivity extends Activity {
  boolean doneAlertPlayed=false,errorAlertPlayed=false; Button naturalBtn,balancedBtn,autoBtn,smoothBtn,balancedRenderBtn,qualityBtn; boolean naturalVoice=true; int renderMode=3;
  TextView perfTxt; ImageView thumbView; EditorView editor; java.util.List<Layer> layers=new ArrayList<>(); int selLayer=-1;
  java.util.Deque<String> undoStack=new ArrayDeque<>(),redoStack=new ArrayDeque<>(); LinearLayout nudgeBar; boolean safeZoneOn=false; Button undoBtn,redoBtn; PerfEngine.Probe lastProbe=null; PerfEngine.Profile lastProfile=null;
- long jobStartAt=0; volatile java.util.concurrent.ExecutorService activePool=null; Switch sfxSw,coverSw,subSw; ProgressBar bar; Button oneClick,dlBtn;
- Uri videoUri; String videoName=""; boolean sreymom=false,working=false,asrConsent=false;String lastLogMsg="";long lastLogAt=0; volatile boolean cancelFlag=false; File lastOut=null; SpeechRecognizer recognizer;
+ long jobStartAt=0; static volatile java.util.concurrent.ExecutorService activePool=null; long lastJobSaveAt=0; Switch sfxSw,coverSw,subSw; ProgressBar bar; Button oneClick,dlBtn;
+ Uri videoUri; String videoName=""; boolean sreymom=false,working=false,asrConsent=false;String lastLogMsg="";long lastLogAt=0; static volatile boolean cancelFlag=false; File lastOut=null; SpeechRecognizer recognizer;
  TextToSpeech tts; boolean ttsReady=false; Handler handler=new Handler(Looper.getMainLooper());
  int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
  GradientDrawable gd(int c,int r,int stroke){GradientDrawable g=new GradientDrawable();g.setColor(c);g.setCornerRadius(dp(r));if(stroke!=0)g.setStroke(dp(1),stroke);return g;}
@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
    long remain=elapsed*(100-pct)/Math.max(1,pct);
    eta=" · elapsed "+fmtClock(elapsed)+" · ETA "+fmtClock(remain);}
   final String etaF=eta;
+  if(working){JobService.update(pct,m);saveJobCheckpoint(pct,m);}
   ui(()->{if(bar!=null)bar.setProgress(pct);if(progressTxt!=null)progressTxt.setText("Progress: "+pct+"%  "+m+etaF);if(status!=null)status.setText(m);});}
  static String fmtClock(long ms){long sec=Math.max(0,ms/1000);
   return sec>=3600?String.format(Locale.US,"%d:%02d:%02d",sec/3600,(sec/60)%60,sec%60)
@@ -99,7 +100,7 @@ public class MainActivity extends Activity {
    p.width=Math.max(1,Math.round(w*ovGeom[i][2]));p.height=Math.max(1,Math.round(h*ovGeom[i][3]));
    p.gravity=Gravity.TOP|Gravity.START;
    p.setMargins(Math.round(w*ovGeom[i][0]),Math.round(h*ovGeom[i][1]),0,0);v.setLayoutParams(p);
-   v.setVisibility(ovVisible[i]?View.VISIBLE:View.GONE);
+   v.setVisibility(View.GONE); // v3.4 legacy views OFF — EditorView layers are the only preview draw (double watermark fix)
   }
   if(coverBox!=null){GradientDrawable g=new GradientDrawable();g.setColor(ovCoverColor);
    if(ovSelected==OV_COVER)g.setStroke(dp(2),RED);coverBox.setBackground(g);}
@@ -279,7 +280,7 @@ public class MainActivity extends Activity {
   java.util.List<Layer> ls=new ArrayList<>();
   Layer cover=new Layer();cover.type=Layer.COVER;cover.name="Cover Chinese";
   cover.x=ovGeom[0][0];cover.y=ovGeom[0][1];cover.w=ovGeom[0][2];cover.h=ovGeom[0][3];
-  cover.visible=ovVisible[0];cover.coverColor=ovCoverColor;cover.coverStyle=Layer.COVER_BLACK;ls.add(cover);
+  cover.visible=ovVisible[0];cover.coverColor=ovCoverColor;cover.coverStyle=Layer.COVER_BLUR;cover.opacity=.92f;cover.radiusPct=18;ls.add(cover);
   Layer sub=new Layer();sub.type=Layer.SUB;sub.name="Khmer Subtitle";
   sub.x=ovGeom[1][0];sub.y=ovGeom[1][1];sub.w=ovGeom[1][2];sub.h=ovGeom[1][3];
   sub.visible=ovVisible[1];sub.text=ovSubText;sub.sizePct=ovSubSize;sub.color=ovSubColor;ls.add(sub);
@@ -290,7 +291,20 @@ public class MainActivity extends Activity {
  void loadLayers(){
   String j=prefs.getString("layers_v32","");
   layers=j.isEmpty()?new ArrayList<>():Layer.listFromJson(j);
-  if(layers.isEmpty()){layers=defaultLayers();saveLayers();}
+  if(layers.isEmpty()){layers=defaultLayers();}
+  // v3.4 dedupe migration: exactly ONE watermark/subtitle/cover (keep first = user position).
+  // Duplicate WM layers + legacy wmOverlay draw caused top-left+top-right double watermark.
+  java.util.Set<Integer> seen=new java.util.HashSet<>();int removed=0;
+  java.util.Iterator<Layer> it=layers.iterator();
+  while(it.hasNext()){Layer l=it.next();
+   if((l.type==Layer.WM||l.type==Layer.SUB||l.type==Layer.COVER)&&!seen.add(l.type)){it.remove();removed++;}}
+  // v3.4: cover default = BLUR (was black, toggle said blur). One-time migrate existing black cover.
+  if(!prefs.getBoolean("v34_blur_migrated",false)){
+   Layer c=firstLayer(Layer.COVER);
+   if(c!=null&&c.coverStyle==Layer.COVER_BLACK){c.coverStyle=Layer.COVER_BLUR;c.opacity=.92f;if(c.radiusPct<=0)c.radiusPct=18;}
+   prefs.edit().putBoolean("v34_blur_migrated",true).apply();}
+  saveLayers();
+  final int removedF=removed;if(removedF>0)handler.postDelayed(()->log("Fixed duplicate layers: removed "+removedF+" extra (one watermark kept)."),800);
   safeZoneOn=prefs.getBoolean("safe_zone",false);}
  void saveLayers(){prefs.edit().putString("layers_v32",Layer.listToJson(layers))
    .putBoolean("safe_zone",safeZoneOn).apply();
@@ -444,14 +458,14 @@ public class MainActivity extends Activity {
    sh.setOnCheckedChangeListener((v,c)->{l.shadow=c;if(editor!=null)editor.invalidate();});box.addView(sh);
   }
   if(l.type==Layer.COVER){
-   box.addView(tv("Cover style — Blur = real video blur in export (preview frosted approx). Only first blur cover blurs in GL.",12,MUT,false));
+   box.addView(tv("Cover style — 🌫 BLUR is default: real video blur in export, frosted preview. Black/White/Red = solid bar. Tap one:",13,TXT,true));
    LinearLayout cs=new LinearLayout(this);cs.setOrientation(LinearLayout.HORIZONTAL);
-   String[] csn={"⬛ Black","🌫 Blur","⬜ White","🟥 Red"};
+   String[] csn={"⬛ Black","🌫 BLUR ✓","⬜ White","🟥 Red"};
    for(int i=0;i<4;i++){final int ci=i;Button b=new Button(this);b.setText(csn[i]);
     b.setTextColor(Color.WHITE);b.setBackground(gd(l.coverStyle==ci?RED:PANEL2,12,LINE));
     LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(52),1);
     p.setMargins(dp(2),dp(4),dp(2),dp(4));b.setLayoutParams(p);
-    b.setOnClickListener(v->{l.coverStyle=ci;if(editor!=null)editor.invalidate();});cs.addView(b);}
+    b.setOnClickListener(v->{l.coverStyle=ci;saveLayers();if(editor!=null)editor.invalidate();toast("Cover: "+csn[ci]+(ci==Layer.COVER_BLUR?" — real blur in export":" — solid bar"));editLayerStyle(idx);});cs.addView(b);}
    box.addView(cs);
    int[] cols={0xF2111111,0xCC111111,0xF2FFFFFF,0xF2E0283E,0xF2FFD54F,0xF21B5E20};
    String[] cn={"Black","Soft","White","Red","Gold","Green"};
@@ -484,7 +498,7 @@ public class MainActivity extends Activity {
   for(Layer l:layers){
    if(which==0){ // Classic
     if(l.type==Layer.SUB){l.color=Color.WHITE;l.outlineW=0;l.bgOpacity=0;l.font=0;l.sizePct=4.5f;}
-    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLACK;l.opacity=1;l.radiusPct=0;}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLUR;l.opacity=.92f;l.radiusPct=18;}
     if(l.type==Layer.WM){l.color=Color.WHITE;l.font=0;}}
    else if(which==1){ // Gold
     if(l.type==Layer.SUB){l.color=0xFFFFD54F;l.outlineW=14;l.outlineColor=Color.BLACK;l.bgOpacity=.55f;l.bgColor=Color.BLACK;l.font=2;l.radiusPct=40;}
@@ -496,7 +510,7 @@ public class MainActivity extends Activity {
     if(l.type==Layer.WM){l.opacity=.8f;l.sizePct=3f;}}
    else{ // Big Sub
     if(l.type==Layer.SUB){l.color=Color.WHITE;l.outlineW=18;l.outlineColor=Color.BLACK;l.bgOpacity=.65f;l.sizePct=6.5f;l.font=0;l.radiusPct=50;}
-    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLACK;l.radiusPct=20;}}}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLUR;l.radiusPct=20;}}}
   saveLayers();refreshEditor();log("Preset applied (Undo can revert).");}
  void showPresetsDialog(){
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
@@ -566,7 +580,7 @@ public class MainActivity extends Activity {
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   TextView n=tv("N",28,Color.WHITE,true);n.setGravity(Gravity.CENTER);n.setBackground(grad());n.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));head.addView(n);
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.3 ANDROID FULL",13,MUT,false));
+  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.4 ANDROID FULL",13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   readyPill=tv("● READY",14,GREEN,true);readyPill.setPadding(dp(14),dp(8),dp(14),dp(8));readyPill.setBackground(gd(0xFF0E2A20,24,0xFF14532D));head.addView(readyPill);root.addView(head);
   // steps
@@ -673,7 +687,7 @@ public class MainActivity extends Activity {
   perfTxt.setPadding(dp(4),dp(4),dp(4),dp(4));root.addView(perfTxt);
   // toggles
   sfxSw=toggle(root,"🔊  Khmer + SFX","Keep original background sound & effects",prefs.getBoolean("sfx",true));
-  coverSw=toggle(root,"▦  Cover Chinese","Auto bottom blur for original subtitles",prefs.getBoolean("cover",true));
+  coverSw=toggle(root,"▦  Cover Chinese","Bottom BLUR cover (default) — tap cover in preview → Style to change",prefs.getBoolean("cover",true));
   subSw=toggle(root,"CC  Khmer subtitle","Render hardcoded subtitles on video",prefs.getBoolean("subs",false));
   ovVisible[OV_COVER]=coverSw.isChecked();ovVisible[OV_SUB]=subSw.isChecked();
   coverSw.setOnCheckedChangeListener((v,c)->{Layer l=firstLayer(Layer.COVER);if(l!=null&&l.visible!=c){pushUndo();l.visible=c;saveLayers();refreshEditor();}});
@@ -722,7 +736,7 @@ public class MainActivity extends Activity {
   Button srt=bigBtn("⬇  EXPORT SRT",false);srt.setOnClickListener(v->exportSrt());ph.addView(srt);
   // realtime in-app update
   LinearLayout up=card(colB);up.addView(tv("🚀  APP UPDATE — REALTIME",17,TXT,true));
-  up.addView(tv("Current v3.3 (15). Every check reads BOTH version.json + GitHub Releases and picks the highest — stale version.json can no longer hide a new Release. Launch auto-check max every 10 min; CHECK UPDATE NOW always realtime. Popup only when newer; download + install directly in app.",13,MUT,false));
+  up.addView(tv("Current v3.4 (16). Every check reads BOTH version.json + GitHub Releases and picks the highest — stale version.json can no longer hide a new Release. Launch auto-check max every 10 min; CHECK UPDATE NOW always realtime. Popup only when newer; download + install directly in app.",13,MUT,false));
   Button checkUp=bigBtn("🔄  CHECK UPDATE NOW",true);
   checkUp.setOnClickListener(v->{if(updateMgr!=null)updateMgr.check(true);});up.addView(checkUp);
   up.addView(tv("Update source (version.json URL) — empty = GitHub default",13,TXT,true));
@@ -739,7 +753,7 @@ public class MainActivity extends Activity {
   up.addView(ur);
   // history + log
   LinearLayout hi=card(colB);hi.addView(tv("🕘  HISTORY / DOWNLOADS",17,TXT,true));historyTxt=tv(prefs.getString("history","No downloads yet."),13,MUT,false);hi.addView(historyTxt);
-  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.3 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
+  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.4 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
   // responsive assembly: phone centered max-width, tablet portrait wider, tablet landscape two-pane
   if(twoPane){
    LinearLayout panes=new LinearLayout(this);panes.setOrientation(LinearLayout.HORIZONTAL);
@@ -772,8 +786,41 @@ public class MainActivity extends Activity {
     if(low.startsWith("error:")||low.contains("<!doctype")||low.contains("<html")||low.contains("no script bro"))continue;
     if(keep.length()>0)keep.append("\n");keep.append(shortErr(ln));}
    if(keep.length()>0)logTxt.setText(keep.toString());}
-  refreshEditor();refreshStaleState();
+  refreshEditor();refreshStaleState();restorePendingJob();
  }
+
+ // ---- v3.4 background job checkpoint (survive leave-app / screen off / kill) ----
+ void saveJobCheckpoint(int pct,String stage){
+  long now=System.currentTimeMillis();if(now-lastJobSaveAt<4000&&pct<100)return;lastJobSaveAt=now;
+  try{prefs.edit().putBoolean("job_pending",true)
+   .putString("job_uri",videoUri!=null?videoUri.toString():"")
+   .putString("job_name",videoName).putInt("job_pct",pct).putString("job_stage",stage)
+   .putString("zh_script",zhText!=null?zhText.getText().toString():prefs.getString("zh_script",""))
+   .putString("km_script",kmText!=null?kmText.getText().toString():prefs.getString("km_script",""))
+   .putBoolean("sreymom",sreymom).putBoolean("natural_voice",naturalVoice)
+   .putInt("render_mode",renderMode).apply();}catch(Exception ignored){}}
+ void clearJobCheckpoint(){prefs.edit().putBoolean("job_pending",false).remove("job_stage").apply();}
+ void restorePendingJob(){
+  if(working||!prefs.getBoolean("job_pending",false))return;
+  String u=prefs.getString("job_uri","");if(u.isEmpty())return;
+  try{videoUri=Uri.parse(u);videoName=prefs.getString("job_name","video.mp4");
+   sreymom=prefs.getBoolean("sreymom",sreymom);naturalVoice=prefs.getBoolean("natural_voice",naturalVoice);
+   renderMode=prefs.getInt("render_mode",renderMode);
+   if(video!=null){video.setVideoURI(videoUri);video.seekTo(100);}
+   if(fileTxt!=null)fileTxt.setText(videoName+"  •  checkpoint");
+   int pct=prefs.getInt("job_pct",0);String stage=prefs.getString("job_stage","");
+   if(status!=null)status.setText("⏸ Job checkpoint "+pct+"% ("+stage+") — tap RESUME, checkpoints reuse listen/translate/voice/render.");
+   if(progressTxt!=null)progressTxt.setText("Progress: "+pct+"%  checkpoint — tap RESUME");
+   if(bar!=null)bar.setProgress(pct);
+   if(oneClick!=null)oneClick.setText("▶  RESUME DUB (checkpoint)");
+   setReady("RESUME",RED);refreshVoice();refreshQuality();refreshRenderMode();
+   log("Background job checkpoint found "+pct+"% "+stage+" — tap RESUME (no restart from zero).");
+   final Uri uri=videoUri;
+   new Thread(()->{PerfEngine.Probe pr=PerfEngine.probe(this,uri);
+    if(pr.w>0&&pr.h>0){videoW=pr.w;videoH=pr.h;}lastProbe=pr;
+    lastProfile=PerfEngine.choose(this,renderMode,pr);
+    ui(()->{updatePreviewGeometry();refreshPerfText();});}).start();
+  }catch(Exception e){log("Resume restore failed: "+shortErr(e));}}
  void refreshStaleState(){
   boolean hasScript=(zhText!=null&&!zhText.getText().toString().trim().isEmpty())||(kmText!=null&&!kmText.getText().toString().trim().isEmpty());
   if(lastOut!=null&&lastOut.exists()){
@@ -1116,7 +1163,11 @@ public class MainActivity extends Activity {
     .setPositiveButton("Continue smooth",(d,w)->phoneDub(true))
     .setNegativeButton("Pause",null).show();
    return;}
-  working=true;cancelFlag=false;doneAlertPlayed=false;errorAlertPlayed=false;jobStartAt=System.currentTimeMillis();setReady("WORKING",RED);setStep(1);clearError("Working bro — auto-listen → translate → voice → render.");
+  working=true;cancelFlag=false;doneAlertPlayed=false;errorAlertPlayed=false;jobStartAt=System.currentTimeMillis();setReady("WORKING",RED);setStep(1);clearError("Working bro — auto-listen → translate → voice → render. You can leave the app, job continues in background 🔔");
+  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+   requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
+  JobService.start(this);lastJobSaveAt=0;saveJobCheckpoint(3,"Starting dub (background service on)");
+  log("Background service ON — leave app / screen off, dub continues. Notification shows progress + STOP.");
   ui(()->{oneClick.setEnabled(false);oneClick.setAlpha(.5f);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);});
   prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).apply();
   new Thread(()->{try{
@@ -1203,9 +1254,9 @@ public class MainActivity extends Activity {
    lastOut=eng.render(videoUri,lines,layerVisible(Layer.COVER),layerVisible(Layer.SUB),sfxSw.isChecked(),0.12f,dir,lastProfile.renderMode,overlayConfig());
    log("Output probe: "+eng.lastProbe+" · frames in/out/drop "+eng.framesIn+"/"+eng.framesOut+"/"+eng.framesDropped);
    ui(()->{bar.setProgress(100);progressTxt.setText("Progress: 100% DONE ✅");status.setText("Done on phone! Tap SAVE KHMER MP4.");dlBtn.setEnabled(true);dlBtn.setAlpha(1f);});
-   setStep(2);setReady("DONE ✅",GREEN);doneSound();notifyDone();log("DONE 100% on phone — "+lastOut.getName()+" ("+(lastOut.length()/1048576)+" MB)");
+   setStep(2);setReady("DONE ✅",GREEN);doneSound();notifyDone();clearJobCheckpoint();log("DONE 100% on phone — "+lastOut.getName()+" ("+(lastOut.length()/1048576)+" MB)");
   }catch(Exception e){log("Error: "+shortErr(e));ui(()->{bar.setProgress(0);progressTxt.setText("Progress: — stopped");status.setText("❌ "+shortErr(e));});setReady("ERROR",RED);doneSoundErr();}
-  finally{working=false;jobStartAt=0;activePool=null;ui(()->{oneClick.setEnabled(true);oneClick.setAlpha(1f);});}}).start();}
+  finally{working=false;jobStartAt=0;activePool=null;JobService.stop(this);ui(()->{oneClick.setEnabled(true);oneClick.setAlpha(1f);oneClick.setText("⇪  ONE-CLICK KHMER MP4");});}}).start();}
  void saveResult(){if(lastOut==null||!lastOut.exists()){toast("No finished video yet bro");return;}
   new Thread(()->{Uri dest=null;try{String name="NPRO-Khmer-"+System.currentTimeMillis()+".mp4";
    if(Build.VERSION.SDK_INT>=29){ContentValues v=new ContentValues();v.put(MediaStore.Downloads.DISPLAY_NAME,name);v.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");v.put(MediaStore.Downloads.RELATIVE_PATH,"Download/NPRO-Dub");v.put(MediaStore.Downloads.IS_PENDING,1);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);}

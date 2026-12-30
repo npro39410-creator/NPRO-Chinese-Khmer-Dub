@@ -11,8 +11,8 @@ import java.security.MessageDigest;import java.util.*;
 // auto-check is throttled to 10 min (GitHub API rate limit), never 6h.
 public class UpdateManager {
  public interface Host{void log(String s);void toast(String s);boolean busy();}
- public static final int CURRENT_CODE=15;
- public static final String CURRENT_NAME="3.3";
+ public static final int CURRENT_CODE=16;
+ public static final String CURRENT_NAME="3.4";
  public static final String DEFAULT_VERSION_URL=
   "https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json";
  public static final String RELEASES_URL=

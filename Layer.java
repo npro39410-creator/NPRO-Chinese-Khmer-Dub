@@ -17,7 +17,7 @@ public class Layer {
  public boolean shadow=true;public int bgColor=Color.BLACK;public float bgOpacity=0f; // 0 = no bg pill
  public int align=1; // 0 left 1 center 2 right
  public float lineSpacing=1.25f;
- public int coverStyle=COVER_BLACK,coverColor=0xF2111111;public float radiusPct=0f; // radius % of layer height
+ public int coverStyle=COVER_BLUR,coverColor=0xF2111111;public float radiusPct=0f; // radius % of layer height
  public String imagePath="";
  public Layer(){}
  public Layer copy(){Layer l=new Layer();l.fromJson(toJson());return l;}
@@ -40,7 +40,7 @@ public class Layer {
   outlineW=(float)o.optDouble("ow",0);shadow=o.optBoolean("shadow",true);
   bgColor=o.optInt("bg",Color.BLACK);bgOpacity=(float)o.optDouble("bgop",0);
   align=o.optInt("align",1);lineSpacing=(float)o.optDouble("ls",1.25);
-  coverStyle=o.optInt("cstyle",COVER_BLACK);coverColor=o.optInt("ccolor",0xF2111111);
+  coverStyle=o.optInt("cstyle",COVER_BLUR);coverColor=o.optInt("ccolor",0xF2111111);
   radiusPct=(float)o.optDouble("radius",0);imagePath=o.optString("img","");
  }
  public static String listToJson(List<Layer> ls){JSONArray a=new JSONArray();

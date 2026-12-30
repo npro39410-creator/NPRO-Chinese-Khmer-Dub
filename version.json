@@ -1,9 +1,9 @@
 {
-  "versionCode": 15,
-  "versionName": "3.3",
-  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.3/NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk",
-  "apkSize": 12715187,
-  "sha256": "a1d8bd5a2f1f7d16ee03a4250225cbed0486c92ff019ac8e5d29f98a56af9dc7",
+  "versionCode": 16,
+  "versionName": "3.4",
+  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.4/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk",
+  "apkSize": 12719283,
+  "sha256": "df90b34044e8475c0d4c7e730de6a171afaa35ddbf71e5f9e080a722f06d208f",
   "forceUpdate": false,
-  "changelog": "v3.3 UPDATER FIX: app now checks BOTH version.json AND GitHub Releases every time and picks the highest version, so a stale version.json can never hide a new Release again. Launch auto-check every 10 min (was 6h), CHECK UPDATE NOW always realtime, log shows installed/version.json/releases/chosen diagnostic, popup shows source, Skip/Later cleared when a newer version appears. Live editor, smooth all-size, natural Khmer voice kept."
+  "changelog": "v3.4: ONE watermark only (duplicate layers + legacy double-draw fixed), cover default BLUR real GL blur in export + frosted preview (solid only if you pick Black), background foreground-service dub: leave app/screen off, notification progress + STOP, wake lock, checkpoint RESUME if killed. Editor/update/voice/smooth kept."
 }

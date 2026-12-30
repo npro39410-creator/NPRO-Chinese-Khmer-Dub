@@ -72,7 +72,7 @@ public class RenderEngine {
    String m=e.getMessage()==null?"":e.getMessage();
    if(cb.cancelled()||m.contains("Cancelled")||m.contains("No video track")){out.delete();throw e;}
    transErr=e;
-   prog(70,"Transcode failed ["+m+"] — fallback: copy video + Khmer audio (no cover/subtitle, labelled)");
+   prog(70,"Transcode failed ["+m+"] — fallback: copy video + Khmer audio (NO blur cover/subtitle burned — labelled, not silent black)");
    vTmp.delete();out.delete();writeText(ck,key+"\naudio=1\n");
    try{ remuxCopyVideo(src,aTmp,out); }
    catch(Exception e2){ throw new Exception("Render failed. Transcode: "+m+" | Copy fallback: "+e2.getMessage()); }
@@ -84,7 +84,7 @@ public class RenderEngine {
   return out;
  }
  String checkpointKey(Uri src,List<Line> lines,boolean cover,boolean subs,boolean sfx,float duck,long durMs){
-  StringBuilder b=new StringBuilder();b.append("overlay-v32-layers|").append(overlay.key()).append("|").append(src).append('|').append(durMs).append('|').append(mode).append('|').append(capW).append('x').append(capH).append('@').append(fpsCap).append('/').append(bitrateScale).append('|')
+  StringBuilder b=new StringBuilder();b.append("overlay-v34-layers|").append(overlay.key()).append("|").append(src).append('|').append(durMs).append('|').append(mode).append('|').append(capW).append('x').append(capH).append('@').append(fpsCap).append('/').append(bitrateScale).append('|')
    .append(cover).append(subs).append(sfx).append(duck);
   for(Line l:lines)b.append('|').append(l.startMs).append(':').append(l.km).append(':')
    .append(l.wav==null?"":l.wav.getAbsolutePath()+":"+l.wav.length()+":"+l.wav.lastModified());
@@ -177,6 +177,8 @@ public class RenderEngine {
   if(overlay.layers!=null)for(Layer l:overlay.layers)
    if(l.visible&&l.type==Layer.COVER&&l.coverStyle==Layer.COVER_BLUR&&cover){
     gl.blurRect=new float[]{l.x,l.y,l.w,l.h};break;}
+  prog(36,gl.blurRect!=null?"Cover: BLUR (real GL video blur in export)"
+   :(cover?"Cover: SOLID bar (style is not Blur — tap cover → Style → 🌫 BLUR)":"Cover off"));
   st=new SurfaceTexture(gl.texId);st.setDefaultBufferSize(w,h);
   final Object frameLock=new Object();final boolean[] frameReady={false};
   st.setOnFrameAvailableListener(t->{synchronized(frameLock){frameReady[0]=true;frameLock.notifyAll();}});
