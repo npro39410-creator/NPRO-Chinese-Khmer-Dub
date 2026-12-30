@@ -16,7 +16,7 @@ public class MainActivity extends Activity {
  String ovSubText="សួស្តីបង! នេះជាអក្សររត់ខ្មែរ",ovWmText="ពិភពរឿងភាគថ្មីៗ";
  float ovSubSize=4.5f,ovWmSize=3.5f; int ovSubColor=Color.WHITE,ovWmColor=Color.WHITE,ovCoverColor=0xF2111111;
  boolean doneAlertPlayed=false,errorAlertPlayed=false; Button naturalBtn,balancedBtn,autoBtn,smoothBtn,balancedRenderBtn,qualityBtn; boolean naturalVoice=true; int renderMode=3;
- TextView perfTxt; ImageView thumbView; EditorView editor; java.util.List<Layer> layers=new ArrayList<>(); int selLayer=-1;
+ TextView perfTxt; ImageView thumbView; EditorView editor; FrameLayout appRoot,styleSheet; boolean styleSheetExpanded=true; int styleSheetIdx=-1,styleSheetScroll=0; ScrollView mainScroll; java.util.List<Layer> layers=new ArrayList<>(); int selLayer=-1;
  java.util.Deque<String> undoStack=new ArrayDeque<>(),redoStack=new ArrayDeque<>(); LinearLayout nudgeBar; boolean safeZoneOn=false; Button undoBtn,redoBtn; PerfEngine.Probe lastProbe=null; PerfEngine.Profile lastProfile=null;
  long jobStartAt=0; static volatile java.util.concurrent.ExecutorService activePool=null; long lastJobSaveAt=0; Switch sfxSw,coverSw,subSw; SeekBar seekBar; TextView seekTxt; boolean seekScrub=false; ProgressBar bar; Button oneClick,dlBtn;
  Uri videoUri; String videoName=""; boolean sreymom=false,working=false,asrConsent=false;String lastLogMsg="";long lastLogAt=0; static volatile boolean cancelFlag=false; File lastOut=null; SpeechRecognizer recognizer;
@@ -399,41 +399,127 @@ public class MainActivity extends Activity {
    .setNeutralButton("+ Text",(d,w)->addTextLayer()).create();
   dlg.show();}
  SeekBar slider(LinearLayout box,String label,int max,int prog,java.util.function.IntConsumer onChange){
-  TextView t=tv(label,13,TXT,true);box.addView(t);
-  SeekBar b=new SeekBar(this);b.setMax(max);b.setProgress(Math.max(0,Math.min(max,prog)));
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
+  TextView t=tv(label,12,TXT,true);t.setSingleLine(false);
+  TextView val=tv(sliderValue(label,prog),12,GREEN,true);val.setGravity(Gravity.END);
+  row.addView(t,new LinearLayout.LayoutParams(0,-2,1));row.addView(val,new LinearLayout.LayoutParams(dp(64),-2));box.addView(row);
+  SeekBar b=new SeekBar(this);b.setMax(max);b.setProgress(Math.max(0,Math.min(max,prog)));b.setPadding(dp(4),0,dp(4),0);
   b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onProgressChanged(SeekBar sb,int p,boolean u){if(u)onChange.accept(p);}
+   public void onProgressChanged(SeekBar sb,int p,boolean u){val.setText(sliderValue(label,p));if(u)onChange.accept(p);}
    public void onStartTrackingTouch(SeekBar sb){}public void onStopTrackingTouch(SeekBar sb){saveLayers();}});
-  box.addView(b);return b;}
+  box.addView(b,new LinearLayout.LayoutParams(-1,dp(34)));return b;}
+ String sliderValue(String label,int p){
+  if(label.contains("Font size"))return String.format(Locale.US,"%.1f%%",1.5f+p/10f);
+  if(label.contains("Line spacing"))return String.format(Locale.US,"%.2fx",.8f+p/100f);
+  if(label.contains("Rotation"))return (p-180)+"°";
+  if(label.contains("Width"))return Math.round(4+p)+"%";
+  if(label.contains("Height"))return Math.round(2+p)+"%";
+  if(label.contains("Opacity")||label.contains("opacity"))return p+"%";
+  return String.valueOf(p);}
+ Button sheetBtn(String text,int bg){
+  Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setSingleLine(false);b.setMaxLines(2);
+  b.setTextSize(12);b.setTypeface(Typeface.DEFAULT_BOLD);b.setGravity(Gravity.CENTER);
+  b.setIncludeFontPadding(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(48));
+  b.setPadding(dp(4),dp(5),dp(4),dp(5));b.setTextColor(Color.WHITE);b.setBackground(gd(bg,12,LINE));return b;}
+ void addGrid(LinearLayout box,java.util.List<Button> buttons,int cols){
+  for(int i=0;i<buttons.size();i+=cols){
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   for(int j=0;j<cols;j++){
+    if(i+j<buttons.size()){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(50),1);
+     p.setMargins(dp(2),dp(3),dp(2),dp(3));row.addView(buttons.get(i+j),p);}
+    else row.addView(new View(this),new LinearLayout.LayoutParams(0,dp(50),1));
+   }box.addView(row);}}
  void swatches(LinearLayout box,String label,int[] cols,String[] names,java.util.function.IntConsumer onPick){
-  box.addView(tv(label,13,TXT,true));
-  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
-  for(int i=0;i<cols.length;i++){final int c=cols[i];Button b=new Button(this);b.setText(names[i]);
-   b.setTextSize(11);b.setTextColor(c==Color.WHITE||c==0xFFFFD54F?Color.BLACK:Color.WHITE);
-   b.setBackground(gd(c,10,LINE));
-   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);
-   p.setMargins(dp(2),dp(3),dp(2),dp(3));b.setLayoutParams(p);
-   b.setOnClickListener(v->{onPick.accept(c);if(editor!=null)editor.invalidate();});
-   row.addView(b);}
-  box.addView(row);}
- void editLayerStyle(int idx){if(idx<0||idx>=layers.size())return;selLayer=idx;Layer l=layers.get(idx);
-  pushUndo();
+  box.addView(tv(label,12,TXT,true));
+  java.util.List<Button> bs=new ArrayList<>();
+  for(int i=0;i<cols.length;i++){final int c=cols[i];Button b=sheetBtn("●\n"+names[i],c);
+   b.setTextColor(c==Color.WHITE||c==0xFFFFD54F||c==0xF2FFFFFF||c==0xF2FFD54F?Color.BLACK:Color.WHITE);
+   b.setOnClickListener(v->{onPick.accept(c);saveLayers();if(editor!=null)editor.invalidate();});bs.add(b);}
+  addGrid(box,bs,3);}
+ void closeStyleSheet(){
+  if(styleSheet!=null&&styleSheet.getParent()!=null)((ViewGroup)styleSheet.getParent()).removeView(styleSheet);
+  styleSheet=null;styleSheetIdx=-1;saveLayers();refreshEditor();}
+ void showStyleSheet(LinearLayout content,String title,int idx){
+  boolean same=styleSheetIdx==idx;if(!same)styleSheetScroll=0;
+  closeStyleSheet();styleSheetIdx=idx;styleSheetExpanded=true;
+  if(mainScroll!=null)mainScroll.post(()->mainScroll.smoothScrollTo(0,0));
+  if(appRoot==null)return;
+  int widthDp=getResources().getConfiguration().screenWidthDp;
+  int heightDp=getResources().getConfiguration().screenHeightDp;
+  boolean tablet=Math.min(widthDp,heightDp)>=600;
+  styleSheet=new FrameLayout(this);styleSheet.setClickable(true);
+  styleSheet.setBackground(gd(0xF2181D2A,tablet?18:22,LINE));styleSheet.setElevation(dp(18));
+  LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+  panel.setPadding(dp(12),dp(5),dp(12),dp(8));
+  TextView handle=tv(tablet?"‹  drag  ›":"━━━  drag down / up  ━━━",11,MUT,true);
+  handle.setGravity(Gravity.CENTER);handle.setPadding(0,dp(3),0,dp(3));panel.addView(handle);
+  LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
+  TextView ttl=tv(title,16,TXT,true);ttl.setSingleLine(false);head.addView(ttl,new LinearLayout.LayoutParams(0,-2,1));
+  Button collapse=sheetBtn("Collapse",PANEL2);collapse.setLayoutParams(new LinearLayout.LayoutParams(dp(92),dp(42)));head.addView(collapse);
+  Button done=sheetBtn("✓ Done",RED);done.setLayoutParams(new LinearLayout.LayoutParams(dp(82),dp(42)));
+  LinearLayout.LayoutParams dpDone=(LinearLayout.LayoutParams)done.getLayoutParams();dpDone.setMargins(dp(5),0,0,0);head.addView(done);
+  panel.addView(head);
+  panel.addView(tv("Live preview stays visible above — changes show immediately.",11,MUT,false));
+  ScrollView sv=new ScrollView(this);sv.setFillViewport(false);sv.setClipToPadding(false);
+  sv.addView(content);panel.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+  sv.setOnScrollChangeListener((v,x,y,ox,oy)->styleSheetScroll=y);
+  sv.post(()->sv.scrollTo(0,styleSheetScroll));
+  styleSheet.addView(panel,new FrameLayout.LayoutParams(-1,-1));
+  FrameLayout.LayoutParams lp;
+  if(tablet){lp=new FrameLayout.LayoutParams(dp(380),-1);lp.gravity=Gravity.END|Gravity.CENTER_VERTICAL;
+   lp.setMargins(0,dp(10),dp(10),dp(10));}
+  else{int h=(int)(getResources().getDisplayMetrics().heightPixels*.45f);
+   lp=new FrameLayout.LayoutParams(-1,h);lp.gravity=Gravity.BOTTOM;lp.setMargins(dp(6),0,dp(6),dp(6));}
+  appRoot.addView(styleSheet,lp);styleSheet.bringToFront();
+  Runnable toggle=()->{
+   styleSheetExpanded=!styleSheetExpanded;collapse.setText(styleSheetExpanded?"Collapse":"Expand");
+   FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)styleSheet.getLayoutParams();
+   if(tablet)p.width=dp(styleSheetExpanded?380:300);
+   else p.height=(int)(getResources().getDisplayMetrics().heightPixels*(styleSheetExpanded?.45f:.22f));
+   styleSheet.setLayoutParams(p);};
+  collapse.setOnClickListener(v->toggle.run());
+  done.setOnClickListener(v->closeStyleSheet());
+  final float[] down={0,0};final int[] start={0};final boolean[] dragged={false};
+  handle.setOnTouchListener((v,ev)->{
+   if(ev.getActionMasked()==MotionEvent.ACTION_DOWN){down[0]=ev.getRawX();down[1]=ev.getRawY();
+    FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)styleSheet.getLayoutParams();
+    start[0]=tablet?p.width:p.height;dragged[0]=false;return true;}
+   if(ev.getActionMasked()==MotionEvent.ACTION_MOVE){
+    FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)styleSheet.getLayoutParams();
+    if(tablet){int nw=start[0]+(int)(down[0]-ev.getRawX());p.width=Math.max(dp(280),Math.min(dp(460),nw));
+     if(Math.abs(ev.getRawX()-down[0])>dp(8))dragged[0]=true;}
+    else{int nh=start[0]+(int)(down[1]-ev.getRawY());
+     int min=(int)(getResources().getDisplayMetrics().heightPixels*.18f);
+     int max=(int)(getResources().getDisplayMetrics().heightPixels*.45f);
+     p.height=Math.max(min,Math.min(max,nh));
+     if(Math.abs(ev.getRawY()-down[1])>dp(8))dragged[0]=true;
+     styleSheetExpanded=p.height>max*.8f;collapse.setText(styleSheetExpanded?"Collapse":"Expand");}
+    styleSheet.setLayoutParams(p);return true;}
+   if(ev.getActionMasked()==MotionEvent.ACTION_UP&&!dragged[0])toggle.run();
+   return true;});
+ }
+ void editLayerStyle(int idx){if(idx<0||idx>=layers.size())return;selLayer=idx;refreshEditor();Layer l=layers.get(idx);
+  if(styleSheetIdx!=idx)pushUndo();
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
-  box.setPadding(dp(18),dp(6),dp(18),dp(6));
+  box.setPadding(dp(4),dp(4),dp(4),dp(10));
   EditText nameIn=edit("Layer name",1);nameIn.setText(l.name);box.addView(nameIn);
-  EditText textIn=null;
+  nameIn.addTextChangedListener(new android.text.TextWatcher(){
+   public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+   public void onTextChanged(CharSequence a,int b,int c,int d){}
+   public void afterTextChanged(android.text.Editable e){String n=nameIn.getText().toString().trim();
+    if(!n.isEmpty())l.name=n;}});
   if(l.type!=Layer.COVER&&l.type!=Layer.LOGO){
-   textIn=edit(l.type==Layer.SUB?"Subtitle demo text (export = real Khmer line)":"Text",2);
+   EditText textIn=edit(l.type==Layer.SUB?"Subtitle demo text (export = real Khmer line)":"Text",2);
    textIn.setText(l.text);box.addView(textIn);
-   final EditText ft=textIn;
    textIn.addTextChangedListener(new android.text.TextWatcher(){
     public void beforeTextChanged(CharSequence a,int b,int c,int d){}
     public void onTextChanged(CharSequence a,int b,int c,int d){}
-    public void afterTextChanged(android.text.Editable e){l.text=ft.getText().toString();
+    public void afterTextChanged(android.text.Editable e){l.text=textIn.getText().toString();
      if(editor!=null)editor.setLayers(layers,selLayer,firstLayer(Layer.SUB)!=null?firstLayer(Layer.SUB).text:"");}});
    Button fontBtn=bigBtn("Font: "+Layer.FONT_NAMES[l.font]+"  (tap = next)",false);
+   fontBtn.setLayoutParams(lp(-1,52,5,5));
    fontBtn.setOnClickListener(v->{l.font=(l.font+1)%Layer.FONT_NAMES.length;
-    fontBtn.setText("Font: "+Layer.FONT_NAMES[l.font]+"  (tap = next)");
+    fontBtn.setText("Font: "+Layer.FONT_NAMES[l.font]+"  (tap = next)");saveLayers();
     if(editor!=null)editor.invalidate();});
    box.addView(fontBtn);
    slider(box,"Font size",145,Math.round((l.sizePct-1.5f)*10),p->{l.sizePct=1.5f+p/10f;if(editor!=null)editor.invalidate();});
@@ -445,29 +531,24 @@ public class MainActivity extends Activity {
    slider(box,"Background pill opacity",100,Math.round(l.bgOpacity*100),p->{l.bgOpacity=p/100f;if(editor!=null)editor.invalidate();});
    swatches(box,"Background color",cols,cn,c->l.bgColor=c);
    slider(box,"Line spacing",150,Math.round((l.lineSpacing-.8f)*100),p->{l.lineSpacing=.8f+p/100f;if(editor!=null)editor.invalidate();});
-   LinearLayout al=new LinearLayout(this);al.setOrientation(LinearLayout.HORIZONTAL);
-   String[] aln={"⬅ Left","⬌ Center","➡ Right"};
-   for(int i=0;i<3;i++){final int ai=i;Button b=new Button(this);b.setText(aln[i]);
-    b.setTextColor(Color.WHITE);b.setBackground(gd(l.align==ai?RED:PANEL2,12,LINE));
-    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);
-    p.setMargins(dp(2),dp(4),dp(2),dp(4));b.setLayoutParams(p);
-    b.setOnClickListener(v->{l.align=ai;if(editor!=null)editor.invalidate();});al.addView(b);}
-   box.addView(al);
+   box.addView(tv("Alignment",12,TXT,true));
+   java.util.List<Button> al=new ArrayList<>();String[] aln={"⬅ Left","⬌ Center","➡ Right"};
+   for(int i=0;i<3;i++){final int ai=i;Button b=sheetBtn(aln[i],l.align==ai?RED:PANEL2);
+    b.setOnClickListener(v->{l.align=ai;saveLayers();if(editor!=null)editor.invalidate();editLayerStyle(idx);});al.add(b);}
+   addGrid(box,al,3);
    Switch sh=new Switch(this);sh.setText("Shadow");sh.setTextColor(TXT);sh.setChecked(l.shadow);
-   sh.setOnCheckedChangeListener((v,c)->{l.shadow=c;if(editor!=null)editor.invalidate();});box.addView(sh);
+   sh.setOnCheckedChangeListener((v,c)->{l.shadow=c;saveLayers();if(editor!=null)editor.invalidate();});box.addView(sh);
   }
   if(l.type==Layer.COVER){
-   box.addView(tv("Cover style — 🌫 BLUR is default: real video blur in export, frosted preview. Black/White/Red = solid bar. Tap one:",13,TXT,true));
-   LinearLayout cs=new LinearLayout(this);cs.setOrientation(LinearLayout.HORIZONTAL);
-   String[] csn={"⬛ Black","🌫 BLUR ✓","⬜ White","🟥 Red"};
-   for(int i=0;i<4;i++){final int ci=i;Button b=new Button(this);b.setText(csn[i]);
-    b.setTextColor(Color.WHITE);b.setBackground(gd(l.coverStyle==ci?RED:PANEL2,12,LINE));
-    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(52),1);
-    p.setMargins(dp(2),dp(4),dp(2),dp(4));b.setLayoutParams(p);
-    b.setOnClickListener(v->{l.coverStyle=ci;saveLayers();if(editor!=null)editor.invalidate();toast("Cover: "+csn[ci]+(ci==Layer.COVER_BLUR?" — real blur in export":" — solid bar"));editLayerStyle(idx);});cs.addView(b);}
-   box.addView(cs);
+   box.addView(tv("Cover style — BLUR default: real video blur in export, frosted preview. Black / White / Red = solid bar.",12,TXT,true));
+   String[] csn={"⬛ Black","🌫 Blur ✓","⬜ White","🟥 Red"};
+   java.util.List<Button> cs=new ArrayList<>();
+   for(int i=0;i<4;i++){final int ci=i;Button b=sheetBtn(csn[i],l.coverStyle==ci?RED:PANEL2);
+    b.setOnClickListener(v->{l.coverStyle=ci;saveLayers();if(editor!=null)editor.invalidate();
+     toast("Cover: "+csn[ci]+(ci==Layer.COVER_BLUR?" — real blur in export":" — solid bar"));editLayerStyle(idx);});cs.add(b);}
+   addGrid(box,cs,2);
    int[] cols={0xF2111111,0xCC111111,0xF2FFFFFF,0xF2E0283E,0xF2FFD54F,0xF21B5E20};
-   String[] cn={"Black","Soft","White","Red","Gold","Green"};
+   String[] cn={"Black","Soft black","White","Red","Gold","Green"};
    swatches(box,"Custom cover color",cols,cn,c->{l.coverColor=c;l.coverStyle=Layer.COVER_CUSTOM;});
   }
   slider(box,"Opacity",100,Math.round(l.opacity*100),p->{l.opacity=Math.max(.05f,p/100f);if(editor!=null)editor.invalidate();});
@@ -475,24 +556,16 @@ public class MainActivity extends Activity {
   slider(box,"Rotation °",360,Math.round(l.rot+180),p->{l.rot=p-180;if(editor!=null)editor.invalidate();});
   slider(box,"Width %",116,Math.round((l.w-.04f)*100),p->{l.w=.04f+p/100f;l.clamp();if(editor!=null)editor.invalidate();});
   slider(box,"Height %",118,Math.round((l.h-.02f)*100),p->{l.h=.02f+p/100f;l.clamp();if(editor!=null)editor.invalidate();});
-  LinearLayout acts=new LinearLayout(this);acts.setOrientation(LinearLayout.HORIZONTAL);
   String[] an={"⧉ Duplicate",l.visible?"🙈 Hide":"👁 Show",l.locked?"🔓 Unlock":"🔒 Lock","🗑 Delete"};
-  for(int i=0;i<4;i++){final int ai=i;Button b=new Button(this);b.setText(an[i]);b.setTextSize(12);
-   b.setTextColor(Color.WHITE);b.setBackground(gd(ai==3?RED2:PANEL2,12,LINE));
-   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(52),1);
-   p.setMargins(dp(2),dp(6),dp(2),dp(4));b.setLayoutParams(p);
-   b.setOnClickListener(v->{if(ai==0)duplicateLayer(idx);
+  java.util.List<Button> acts=new ArrayList<>();
+  for(int i=0;i<4;i++){final int ai=i;Button b=sheetBtn(an[i],ai==3?RED2:PANEL2);
+   b.setOnClickListener(v->{closeStyleSheet();
+    if(ai==0)duplicateLayer(idx);
     else if(ai==1){l.visible=!l.visible;saveLayers();refreshEditor();}
     else if(ai==2){l.locked=!l.locked;saveLayers();refreshEditor();}
-    else deleteLayer(idx);});
-   acts.addView(b);}
-  box.addView(acts);
-  ScrollView sv=new ScrollView(this);sv.addView(box);
-  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("✎ "+l.name+" — "+l.typeName())
-   .setView(sv).setPositiveButton("✓ Done",null).create();
-  dlg.setOnDismissListener(d->{l.name=nameIn.getText().toString().trim().isEmpty()?l.name:nameIn.getText().toString().trim();
-   saveLayers();refreshEditor();log(l.name+" style saved — preview = export.");});
-  dlg.show();}
+    else deleteLayer(idx);});acts.add(b);}
+  addGrid(box,acts,2);
+  showStyleSheet(box,"✎ "+l.name+" — "+l.typeName(),idx);}
  void applyBuiltinPreset(int which){pushUndo();
   for(Layer l:layers){
    if(which==0){ // Classic
@@ -567,7 +640,7 @@ public class MainActivity extends Activity {
  protected void onPause(){super.onPause();if(updateMgr!=null)updateMgr.onPause();}
  public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);
   if(zhText!=null)prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).putString("log_save",logTxt.getText().toString()).apply();
-  buildUi();
+  styleSheet=null;buildUi();
  }
  void togglePlay(){if(videoUri==null){pickVideo();return;}
   if(video.isPlaying()){video.pause();((TextView)playOverlay).setText("▶");playOverlay.setVisibility(View.VISIBLE);}
@@ -589,7 +662,7 @@ public class MainActivity extends Activity {
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   TextView n=tv("N",28,Color.WHITE,true);n.setGravity(Gravity.CENTER);n.setBackground(grad());n.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));head.addView(n);
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.7 ANDROID FULL",13,MUT,false));
+  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.8 ANDROID FULL",13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   readyPill=tv("● READY",14,GREEN,true);readyPill.setPadding(dp(14),dp(8),dp(14),dp(8));readyPill.setBackground(gd(0xFF0E2A20,24,0xFF14532D));head.addView(readyPill);root.addView(head);
   // steps
@@ -655,7 +728,7 @@ public class MainActivity extends Activity {
     else if(bi==1)showLayersDialog();
     else if(bi==2)addTextLayer();
     else if(bi==3)pickLogo();
-    else{selLayer=-1;refreshEditor();}});
+    else{closeStyleSheet();selLayer=-1;refreshEditor();}});
    overlayBar.addView(bb);}
   root.addView(overlayBar);
   LinearLayout bar2=new LinearLayout(this);bar2.setOrientation(LinearLayout.HORIZONTAL);
@@ -764,7 +837,7 @@ public class MainActivity extends Activity {
   Button srt=bigBtn("⬇  EXPORT SRT",false);srt.setOnClickListener(v->exportSrt());ph.addView(srt);
   // realtime in-app update
   LinearLayout up=card(colB);up.addView(tv("🚀  APP UPDATE — REALTIME",17,TXT,true));
-  up.addView(tv("Current v3.7 (19). Auto-checks IMMEDIATELY every time you open / return to the app — no waiting, no throttle. Reads BOTH version.json + GitHub Releases, picks highest, popup only when newer. Later/Skip hide only that version; CHECK UPDATE NOW always shows it.",13,MUT,false));
+  up.addView(tv("Current v3.8 (20). Auto-checks IMMEDIATELY every time you open / return to the app — no waiting, no throttle. Reads BOTH version.json + GitHub Releases, picks highest, popup only when newer. Later/Skip hide only that version; CHECK UPDATE NOW always shows it.",13,MUT,false));
   updateStatusTxt=tv(prefs.getString("update_status","Update status: checking on open…"),13,GREEN,true);up.addView(updateStatusTxt);
   Button checkUp=bigBtn("🔄  CHECK UPDATE NOW",true);
   checkUp.setOnClickListener(v->{if(updateMgr!=null)updateMgr.check(true);});up.addView(checkUp);
@@ -782,16 +855,16 @@ public class MainActivity extends Activity {
   up.addView(ur);
   // history + log
   LinearLayout hi=card(colB);hi.addView(tv("🕘  HISTORY / DOWNLOADS",17,TXT,true));historyTxt=tv(prefs.getString("history","No downloads yet."),13,MUT,false);hi.addView(historyTxt);
-  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.7 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
+  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.8 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
   // responsive assembly: phone centered max-width, tablet portrait wider, tablet landscape two-pane
   if(twoPane){
    LinearLayout panes=new LinearLayout(this);panes.setOrientation(LinearLayout.HORIZONTAL);
-   ScrollView sa=new ScrollView(this);sa.setClipToPadding(false);sa.setFillViewport(true);sa.addView(root);panes.addView(sa,new LinearLayout.LayoutParams(0,-1,5));
+   ScrollView sa=new ScrollView(this);mainScroll=sa;sa.setClipToPadding(false);sa.setFillViewport(true);sa.addView(root);panes.addView(sa,new LinearLayout.LayoutParams(0,-1,5));
    ScrollView sb=new ScrollView(this);sb.setClipToPadding(false);sb.setFillViewport(true);sb.addView(colB);panes.addView(sb,new LinearLayout.LayoutParams(0,-1,6));
    shell.addView(panes,new LinearLayout.LayoutParams(-1,0,1));
   }else{
    root.addView(colB);
-   ScrollView scroll=new ScrollView(this);scroll.setClipToPadding(false);
+   ScrollView scroll=new ScrollView(this);mainScroll=scroll;scroll.setClipToPadding(false);
    FrameLayout center=new FrameLayout(this);
    int maxW=tablet?760:560;
    FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(Math.min(dp(maxW),dp(widthDp)),-2);rp.gravity=Gravity.CENTER_HORIZONTAL;
@@ -806,7 +879,9 @@ public class MainActivity extends Activity {
   oneClick=bigBtn("⇪  ONE-CLICK KHMER MP4",true);oneClick.setTextSize(19);oneClick.setLayoutParams(lp(-1,68,0,0));
   ctaBar.addView(oneClick);shell.addView(ctaBar);
   oneClick.setOnClickListener(v->{if(videoUri==null)pickVideo();else phoneDub();});
-  setContentView(shell);
+  appRoot=new FrameLayout(this);appRoot.setBackgroundColor(BG);
+  appRoot.addView(shell,new FrameLayout.LayoutParams(-1,-1));
+  setContentView(appRoot);
   if(videoUri!=null){video.setVideoURI(videoUri);video.seekTo(100);fileTxt.setText(videoName);playOverlay.setVisibility(View.VISIBLE);}
   updatePreviewGeometry();
   String savedLog=prefs.getString("log_save","");
@@ -1258,7 +1333,7 @@ public class MainActivity extends Activity {
    .putString("job_log","").apply();
   JobService.listener=jobListener;
   JobService.startJob(this);
-  log("Background service ON (v3.7) — pipeline runs in service, not Activity. Leave app / screen off, notification heartbeat every 2s + STOP.");
+  log("Background service ON (v3.8) — pipeline runs in service, not Activity. Leave app / screen off, notification heartbeat every 2s + STOP.");
   ui(()->{oneClick.setEnabled(false);oneClick.setAlpha(.5f);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);});
  }
  void saveResult(){if(lastOut==null||!lastOut.exists()){toast("No finished video yet bro");return;}

@@ -1,9 +1,9 @@
 {
-  "versionCode": 19,
-  "versionName": "3.7",
-  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.7/NPRO-Chinese-Khmer-Dub-v3.7-ANDROID.apk",
-  "apkSize": 12731571,
-  "sha256": "a98861ea5394a73213a4f36b8132d8b9609c46bde4c8aaf551584e5988236edb",
+  "versionCode": 20,
+  "versionName": "3.8",
+  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.8/NPRO-Chinese-Khmer-Dub-v3.8-ANDROID.apk",
+  "apkSize": 12735667,
+  "sha256": "3b257c090da6adbf757282e7a37755e6de31605d5a3e42781497e0d2d5c127ba",
   "forceUpdate": false,
-  "changelog": "v3.7 AUDIO STALL + PREVIEW PLAY + EZ SETTINGS: original SFX pre-decoded to PCM cache checkpoint with fresh-codec retry x2, if decode fails labelled Khmer-only fallback and render CONTINUES (never stops whole job), bounded codec feed+drain, heartbeat time/frame. Preview: real Play/Pause button + seek bar/time, tap empty preview play-pause, tap layer edit, double-tap style. EZ settings: full labels no clipping, advanced editor collapsed. Background service/updater/editor/blur/one watermark kept."
+  "changelog": "v3.8 LIVE PREVIEW BOTTOM SHEET: Style/customize no longer blocks preview. Phone bottom sheet max 45% height with preview visible above, drag handle collapse/expand 18-45%, scroll inside sheet, live changes visible immediately. Tablet side sheet. Full labels Black/White/Duplicate/Delete, 2x2 cover/action grids, 3-column color swatches, compact sliders with values. Preview play/background service/realtime updater/editor/blur/one watermark kept."
 }
