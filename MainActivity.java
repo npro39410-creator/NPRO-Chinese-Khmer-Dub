@@ -15,7 +15,10 @@ public class MainActivity extends Activity {
  boolean[] ovVisible={true,false,true}; int ovSelected=-1;
  String ovSubText="សួស្តីបង! នេះជាអក្សររត់ខ្មែរ",ovWmText="ពិភពរឿងភាគថ្មីៗ";
  float ovSubSize=4.5f,ovWmSize=3.5f; int ovSubColor=Color.WHITE,ovWmColor=Color.WHITE,ovCoverColor=0xF2111111;
- boolean doneAlertPlayed=false,errorAlertPlayed=false; Button naturalBtn,balancedBtn,smoothBtn,balancedRenderBtn,qualityBtn; boolean naturalVoice=true; int renderMode=0; Switch sfxSw,coverSw,subSw; ProgressBar bar; Button oneClick,dlBtn;
+ boolean doneAlertPlayed=false,errorAlertPlayed=false; Button naturalBtn,balancedBtn,autoBtn,smoothBtn,balancedRenderBtn,qualityBtn; boolean naturalVoice=true; int renderMode=3;
+ TextView perfTxt; ImageView thumbView; EditorView editor; java.util.List<Layer> layers=new ArrayList<>(); int selLayer=-1;
+ java.util.Deque<String> undoStack=new ArrayDeque<>(),redoStack=new ArrayDeque<>(); LinearLayout nudgeBar; boolean safeZoneOn=false; Button undoBtn,redoBtn; PerfEngine.Probe lastProbe=null; PerfEngine.Profile lastProfile=null;
+ long jobStartAt=0; volatile java.util.concurrent.ExecutorService activePool=null; Switch sfxSw,coverSw,subSw; ProgressBar bar; Button oneClick,dlBtn;
  Uri videoUri; String videoName=""; boolean sreymom=false,working=false,asrConsent=false;String lastLogMsg="";long lastLogAt=0; volatile boolean cancelFlag=false; File lastOut=null; SpeechRecognizer recognizer;
  TextToSpeech tts; boolean ttsReady=false; Handler handler=new Handler(Looper.getMainLooper());
  int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
@@ -34,7 +37,15 @@ public class MainActivity extends Activity {
   if(pct<100&&pct==lastUiPct&&now-lastUiProgressAt<250)return;
   if(pct<100&&now-lastUiProgressAt<180&&Math.abs(pct-lastUiPct)<2)return;
   lastUiProgressAt=now;lastUiPct=pct;String m=shortErr(msg);
-  ui(()->{if(bar!=null)bar.setProgress(pct);if(progressTxt!=null)progressTxt.setText("Progress: "+pct+"%  "+m);if(status!=null)status.setText(m);});}
+  String eta="";
+  if(jobStartAt>0&&pct>=5&&pct<100){long elapsed=now-jobStartAt;
+   long remain=elapsed*(100-pct)/Math.max(1,pct);
+   eta=" · elapsed "+fmtClock(elapsed)+" · ETA "+fmtClock(remain);}
+  final String etaF=eta;
+  ui(()->{if(bar!=null)bar.setProgress(pct);if(progressTxt!=null)progressTxt.setText("Progress: "+pct+"%  "+m+etaF);if(status!=null)status.setText(m);});}
+ static String fmtClock(long ms){long sec=Math.max(0,ms/1000);
+  return sec>=3600?String.format(Locale.US,"%d:%02d:%02d",sec/3600,(sec/60)%60,sec%60)
+   :String.format(Locale.US,"%d:%02d",sec/60,sec%60);}
  void setStep(int n){ui(()->{TextView[] a={step1,step2,step3};for(int i=0;i<3;i++){a[i].setBackground(i<n?gd(GREEN,24,0):i==n?grad():gd(PANEL2,24,LINE));a[i].setTextColor(i<=n?Color.WHITE:MUT);}});}
  static String shortErr(Object e){String m=e==null?"unknown error":String.valueOf(e instanceof Exception?((Exception)e).getMessage():e);
   if(m==null||m.trim().isEmpty())m="unknown error";
@@ -113,7 +124,7 @@ public class MainActivity extends Activity {
    ovName(ovSelected)+" selected — drag move · pinch/corner resize · double-tap edit · long-press menu":
    "Tap cover / subtitle / watermark in preview to edit directly");
  }
- void refreshOverlay(){if(videoBox!=null&&videoBox.getWidth()>0)applyOverlayGeometry(videoBox.getWidth(),videoBox.getHeight());else updatePreviewGeometry();}
+ void refreshOverlay(){refreshEditor();}
  void selectOverlay(int i){ovSelected=i;refreshOverlay();}
  void syncOverlaySwitches(){
   if(coverSw!=null&&coverSw.isChecked()!=ovVisible[OV_COVER])coverSw.setChecked(ovVisible[OV_COVER]);
@@ -255,16 +266,284 @@ public class MainActivity extends Activity {
   c.wmX=ovGeom[2][0];c.wmY=ovGeom[2][1];c.wmW=ovGeom[2][2];c.wmH=ovGeom[2][3];
   c.coverOn=ovVisible[0];c.subOn=ovVisible[1];c.wmOn=ovVisible[2];
   c.subSizePct=ovSubSize;c.wmSizePct=ovWmSize;c.subColor=ovSubColor;c.wmColor=ovWmColor;c.coverColor=ovCoverColor;
-  c.wmText=ovWmText;return c;
+  c.wmText=ovWmText;c.layers=new ArrayList<>();for(Layer l:layers)c.layers.add(l.copy());return c;
  }
 
+ // ---------- v3.2 LIVE EDITOR PRO ----------
+ Button toolBtn(LinearLayout parent,String label,View.OnClickListener cb){
+  Button b=new Button(this);b.setText(label);b.setTextSize(13);b.setTypeface(Typeface.DEFAULT_BOLD);
+  b.setTextColor(Color.WHITE);b.setBackground(gd(PANEL2,14,LINE));
+  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(50),1);p.setMargins(dp(2),dp(4),dp(2),dp(4));
+  b.setLayoutParams(p);b.setOnClickListener(cb);parent.addView(b);return b;}
+ java.util.List<Layer> defaultLayers(){
+  java.util.List<Layer> ls=new ArrayList<>();
+  Layer cover=new Layer();cover.type=Layer.COVER;cover.name="Cover Chinese";
+  cover.x=ovGeom[0][0];cover.y=ovGeom[0][1];cover.w=ovGeom[0][2];cover.h=ovGeom[0][3];
+  cover.visible=ovVisible[0];cover.coverColor=ovCoverColor;cover.coverStyle=Layer.COVER_BLACK;ls.add(cover);
+  Layer sub=new Layer();sub.type=Layer.SUB;sub.name="Khmer Subtitle";
+  sub.x=ovGeom[1][0];sub.y=ovGeom[1][1];sub.w=ovGeom[1][2];sub.h=ovGeom[1][3];
+  sub.visible=ovVisible[1];sub.text=ovSubText;sub.sizePct=ovSubSize;sub.color=ovSubColor;ls.add(sub);
+  Layer wm=new Layer();wm.type=Layer.WM;wm.name="Watermark";
+  wm.x=ovGeom[2][0];wm.y=ovGeom[2][1];wm.w=ovGeom[2][2];wm.h=ovGeom[2][3];
+  wm.visible=ovVisible[2];wm.text=ovWmText;wm.sizePct=ovWmSize;wm.color=ovWmColor;wm.align=0;ls.add(wm);
+  return ls;}
+ void loadLayers(){
+  String j=prefs.getString("layers_v32","");
+  layers=j.isEmpty()?new ArrayList<>():Layer.listFromJson(j);
+  if(layers.isEmpty()){layers=defaultLayers();saveLayers();}
+  safeZoneOn=prefs.getBoolean("safe_zone",false);}
+ void saveLayers(){prefs.edit().putString("layers_v32",Layer.listToJson(layers))
+   .putBoolean("safe_zone",safeZoneOn).apply();
+  Layer c=firstLayer(Layer.COVER),su=firstLayer(Layer.SUB);
+  if(c!=null)ovVisible[0]=c.visible;if(su!=null)ovVisible[1]=su.visible;}
+ Layer firstLayer(int type){for(Layer l:layers)if(l.type==type)return l;return null;}
+ boolean layerVisible(int type){Layer l=firstLayer(type);return l!=null&&l.visible;}
+ void pushUndo(){undoStack.push(Layer.listToJson(layers));
+  while(undoStack.size()>50)undoStack.removeLast();redoStack.clear();refreshUndoBtns();}
+ void doUndo(){if(undoStack.isEmpty()){toast("Nothing to undo bro");return;}
+  redoStack.push(Layer.listToJson(layers));layers=Layer.listFromJson(undoStack.pop());
+  if(selLayer>=layers.size())selLayer=-1;saveLayers();refreshEditor();}
+ void doRedo(){if(redoStack.isEmpty()){toast("Nothing to redo bro");return;}
+  undoStack.push(Layer.listToJson(layers));layers=Layer.listFromJson(redoStack.pop());
+  if(selLayer>=layers.size())selLayer=-1;saveLayers();refreshEditor();}
+ void refreshUndoBtns(){if(undoBtn!=null)undoBtn.setAlpha(undoStack.isEmpty() ? .45f:1f);
+  if(redoBtn!=null)redoBtn.setAlpha(redoStack.isEmpty() ? .45f:1f);}
+ void refreshEditor(){
+  if(editor!=null){Layer su=firstLayer(Layer.SUB);
+   editor.safeZone=safeZoneOn;
+   editor.setLayers(layers,selLayer,su!=null?su.text:ovSubText);}
+  if(overlayHint!=null)overlayHint.setText(selLayer>=0&&selLayer<layers.size()?
+   layers.get(selLayer).name+" selected — drag · pinch scale/rotate · corners resize · ↻ rotate · double-tap style":
+   "Tap any layer in preview — drag, pinch, rotate. ☰ Layers for order/lock/hide.");
+  if(nudgeBar!=null)nudgeBar.setVisibility(selLayer>=0?View.VISIBLE:View.GONE);
+  if(coverSw!=null&&coverSw.isChecked()!=layerVisible(Layer.COVER))coverSw.setChecked(layerVisible(Layer.COVER));
+  if(subSw!=null&&subSw.isChecked()!=layerVisible(Layer.SUB))subSw.setChecked(layerVisible(Layer.SUB));
+  refreshUndoBtns();}
+ void nudgeLayer(int dir){if(selLayer<0||selLayer>=layers.size())return;Layer l=layers.get(selLayer);
+  if(l.locked){toast("Layer locked 🔒");return;}pushUndo();float st=.005f;
+  if(dir==0)l.x-=st;else if(dir==1)l.y-=st;else if(dir==2)l.y+=st;else if(dir==3)l.x+=st;
+  else{l.x=(1-l.w)/2f;l.y=(1-l.h)/2f;}
+  l.clamp();saveLayers();refreshEditor();}
+ void addTextLayer(){pushUndo();Layer l=new Layer();l.type=Layer.TEXT;
+  l.name="Text "+(layers.size()+1);l.text="អក្សរថ្មី";l.x=.25f;l.y=.42f;l.w=.5f;l.h=.1f;l.sizePct=5f;
+  layers.add(l);selLayer=layers.size()-1;saveLayers();refreshEditor();editLayerStyle(selLayer);}
+ void pickLogo(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");
+  i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,43);}
+ void addLogoLayer(Uri uri){
+  new Thread(()->{try{
+   File dir=new File(getFilesDir(),"logos");dir.mkdirs();
+   File f=new File(dir,"logo_"+System.currentTimeMillis()+".img");
+   try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream o=new FileOutputStream(f)){
+    byte[] buf=new byte[65536];int n;while((n=in.read(buf))>0)o.write(buf,0,n);}
+   ui(()->{pushUndo();Layer l=new Layer();l.type=Layer.LOGO;l.name="Logo";
+    l.imagePath=f.getAbsolutePath();l.x=.78f;l.y=.03f;l.w=.18f;l.h=.12f;
+    layers.add(l);selLayer=layers.size()-1;saveLayers();refreshEditor();
+    log("Logo layer added — drag/pinch in preview, export burns same place.");});
+  }catch(Exception e){log("Logo add failed: "+shortErr(e));}}).start();}
+ void showLayerMenu(int idx){if(idx<0||idx>=layers.size())return;Layer l=layers.get(idx);
+  String[] items={"✎ Style / customize","⧉ Duplicate",l.visible?"🙈 Hide":"👁 Show",
+   l.locked?"🔓 Unlock":"🔒 Lock","⬆ Bring forward","⬇ Send backward","🗑 Delete","✓ Done"};
+  new AlertDialog.Builder(this).setTitle(l.name+" ("+l.typeName()+")").setItems(items,(d,w)->{
+   if(w==0)editLayerStyle(idx);
+   else if(w==1)duplicateLayer(idx);
+   else if(w==2){pushUndo();l.visible=!l.visible;saveLayers();refreshEditor();}
+   else if(w==3){pushUndo();l.locked=!l.locked;saveLayers();refreshEditor();}
+   else if(w==4)moveLayer(idx,1);else if(w==5)moveLayer(idx,-1);
+   else if(w==6)deleteLayer(idx);else{selLayer=-1;refreshEditor();}}).show();}
+ void duplicateLayer(int idx){pushUndo();Layer c=layers.get(idx).copy();
+  c.name=c.name+" copy";c.x+=.03f;c.y+=.03f;c.clamp();
+  layers.add(Math.min(layers.size(),idx+1),c);selLayer=idx+1;saveLayers();refreshEditor();}
+ void deleteLayer(int idx){pushUndo();String n=layers.get(idx).name;
+  layers.remove(idx);selLayer=-1;saveLayers();refreshEditor();log("Deleted layer: "+n+" (Undo can bring back)");}
+ void moveLayer(int idx,int dir){int to=idx+dir;if(to<0||to>=layers.size())return;
+  pushUndo();Layer l=layers.remove(idx);layers.add(to,l);selLayer=to;saveLayers();refreshEditor();}
+ void showLayersDialog(){
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+  box.setPadding(dp(14),dp(6),dp(14),dp(6));
+  box.addView(tv("Top layer draws last (front). Tap name = select in preview.",12,MUT,false));
+  for(int i=layers.size()-1;i>=0;i--){final int idx=i;Layer l=layers.get(i);
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(6),dp(4),dp(6),dp(4));
+   row.setBackground(gd(idx==selLayer?0xFF2A1220:PANEL2,12,idx==selLayer?RED:LINE));
+   TextView nm=tv((l.visible?"":"🙈 ")+(l.locked?"🔒 ":"")+l.name+"\n"+l.typeName(),14,TXT,true);
+   nm.setOnClickListener(v->{selLayer=idx;refreshEditor();});
+   row.addView(nm,new LinearLayout.LayoutParams(0,-2,1));
+   String[] acts={"👁","🔒","⬆","⬇","⧉","🗑"};
+   for(int a=0;a<acts.length;a++){final int act=a;Button b=new Button(this);b.setText(acts[a]);
+    b.setTextSize(14);b.setBackground(gd(PANEL,10,LINE));b.setTextColor(Color.WHITE);
+    b.setLayoutParams(new LinearLayout.LayoutParams(dp(46),dp(46)));
+    b.setOnClickListener(v->{selLayer=idx;
+     if(act==0){pushUndo();l.visible=!l.visible;saveLayers();refreshEditor();}
+     else if(act==1){pushUndo();l.locked=!l.locked;saveLayers();refreshEditor();}
+     else if(act==2)moveLayer(idx,1);else if(act==3)moveLayer(idx,-1);
+     else if(act==4)duplicateLayer(idx);else deleteLayer(idx);
+     showLayersDialog();});
+    row.addView(b);}
+   LinearLayout.LayoutParams rp=lp(-1,-2,3,3);row.setLayoutParams(rp);box.addView(row);}
+  ScrollView sv=new ScrollView(this);sv.addView(box);
+  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("☰ Layers ("+layers.size()+")")
+   .setView(sv).setPositiveButton("✓ Done",null)
+   .setNeutralButton("+ Text",(d,w)->addTextLayer()).create();
+  dlg.show();}
+ SeekBar slider(LinearLayout box,String label,int max,int prog,java.util.function.IntConsumer onChange){
+  TextView t=tv(label,13,TXT,true);box.addView(t);
+  SeekBar b=new SeekBar(this);b.setMax(max);b.setProgress(Math.max(0,Math.min(max,prog)));
+  b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onProgressChanged(SeekBar sb,int p,boolean u){if(u)onChange.accept(p);}
+   public void onStartTrackingTouch(SeekBar sb){}public void onStopTrackingTouch(SeekBar sb){saveLayers();}});
+  box.addView(b);return b;}
+ void swatches(LinearLayout box,String label,int[] cols,String[] names,java.util.function.IntConsumer onPick){
+  box.addView(tv(label,13,TXT,true));
+  LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+  for(int i=0;i<cols.length;i++){final int c=cols[i];Button b=new Button(this);b.setText(names[i]);
+   b.setTextSize(11);b.setTextColor(c==Color.WHITE||c==0xFFFFD54F?Color.BLACK:Color.WHITE);
+   b.setBackground(gd(c,10,LINE));
+   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);
+   p.setMargins(dp(2),dp(3),dp(2),dp(3));b.setLayoutParams(p);
+   b.setOnClickListener(v->{onPick.accept(c);if(editor!=null)editor.invalidate();});
+   row.addView(b);}
+  box.addView(row);}
+ void editLayerStyle(int idx){if(idx<0||idx>=layers.size())return;selLayer=idx;Layer l=layers.get(idx);
+  pushUndo();
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+  box.setPadding(dp(18),dp(6),dp(18),dp(6));
+  EditText nameIn=edit("Layer name",1);nameIn.setText(l.name);box.addView(nameIn);
+  EditText textIn=null;
+  if(l.type!=Layer.COVER&&l.type!=Layer.LOGO){
+   textIn=edit(l.type==Layer.SUB?"Subtitle demo text (export = real Khmer line)":"Text",2);
+   textIn.setText(l.text);box.addView(textIn);
+   final EditText ft=textIn;
+   textIn.addTextChangedListener(new android.text.TextWatcher(){
+    public void beforeTextChanged(CharSequence a,int b,int c,int d){}
+    public void onTextChanged(CharSequence a,int b,int c,int d){}
+    public void afterTextChanged(android.text.Editable e){l.text=ft.getText().toString();
+     if(editor!=null)editor.setLayers(layers,selLayer,firstLayer(Layer.SUB)!=null?firstLayer(Layer.SUB).text:"");}});
+   Button fontBtn=bigBtn("Font: "+Layer.FONT_NAMES[l.font]+"  (tap = next)",false);
+   fontBtn.setOnClickListener(v->{l.font=(l.font+1)%Layer.FONT_NAMES.length;
+    fontBtn.setText("Font: "+Layer.FONT_NAMES[l.font]+"  (tap = next)");
+    if(editor!=null)editor.invalidate();});
+   box.addView(fontBtn);
+   slider(box,"Font size",145,Math.round((l.sizePct-1.5f)*10),p->{l.sizePct=1.5f+p/10f;if(editor!=null)editor.invalidate();});
+   int[] cols={Color.WHITE,0xFFFFD54F,0xFFFF3B53,0xFF4DD0E1,0xFF69F0AE,Color.BLACK};
+   String[] cn={"White","Gold","Red","Cyan","Green","Black"};
+   swatches(box,"Text color",cols,cn,c->l.color=c);
+   slider(box,"Outline width",40,Math.round(l.outlineW),p->{l.outlineW=p;if(editor!=null)editor.invalidate();});
+   swatches(box,"Outline color",cols,cn,c->l.outlineColor=c);
+   slider(box,"Background pill opacity",100,Math.round(l.bgOpacity*100),p->{l.bgOpacity=p/100f;if(editor!=null)editor.invalidate();});
+   swatches(box,"Background color",cols,cn,c->l.bgColor=c);
+   slider(box,"Line spacing",150,Math.round((l.lineSpacing-.8f)*100),p->{l.lineSpacing=.8f+p/100f;if(editor!=null)editor.invalidate();});
+   LinearLayout al=new LinearLayout(this);al.setOrientation(LinearLayout.HORIZONTAL);
+   String[] aln={"⬅ Left","⬌ Center","➡ Right"};
+   for(int i=0;i<3;i++){final int ai=i;Button b=new Button(this);b.setText(aln[i]);
+    b.setTextColor(Color.WHITE);b.setBackground(gd(l.align==ai?RED:PANEL2,12,LINE));
+    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);
+    p.setMargins(dp(2),dp(4),dp(2),dp(4));b.setLayoutParams(p);
+    b.setOnClickListener(v->{l.align=ai;if(editor!=null)editor.invalidate();});al.addView(b);}
+   box.addView(al);
+   Switch sh=new Switch(this);sh.setText("Shadow");sh.setTextColor(TXT);sh.setChecked(l.shadow);
+   sh.setOnCheckedChangeListener((v,c)->{l.shadow=c;if(editor!=null)editor.invalidate();});box.addView(sh);
+  }
+  if(l.type==Layer.COVER){
+   box.addView(tv("Cover style — Blur = real video blur in export (preview frosted approx). Only first blur cover blurs in GL.",12,MUT,false));
+   LinearLayout cs=new LinearLayout(this);cs.setOrientation(LinearLayout.HORIZONTAL);
+   String[] csn={"⬛ Black","🌫 Blur","⬜ White","🟥 Red"};
+   for(int i=0;i<4;i++){final int ci=i;Button b=new Button(this);b.setText(csn[i]);
+    b.setTextColor(Color.WHITE);b.setBackground(gd(l.coverStyle==ci?RED:PANEL2,12,LINE));
+    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(52),1);
+    p.setMargins(dp(2),dp(4),dp(2),dp(4));b.setLayoutParams(p);
+    b.setOnClickListener(v->{l.coverStyle=ci;if(editor!=null)editor.invalidate();});cs.addView(b);}
+   box.addView(cs);
+   int[] cols={0xF2111111,0xCC111111,0xF2FFFFFF,0xF2E0283E,0xF2FFD54F,0xF21B5E20};
+   String[] cn={"Black","Soft","White","Red","Gold","Green"};
+   swatches(box,"Custom cover color",cols,cn,c->{l.coverColor=c;l.coverStyle=Layer.COVER_CUSTOM;});
+  }
+  slider(box,"Opacity",100,Math.round(l.opacity*100),p->{l.opacity=Math.max(.05f,p/100f);if(editor!=null)editor.invalidate();});
+  slider(box,"Corner radius",100,Math.round(l.radiusPct),p->{l.radiusPct=p;if(editor!=null)editor.invalidate();});
+  slider(box,"Rotation °",360,Math.round(l.rot+180),p->{l.rot=p-180;if(editor!=null)editor.invalidate();});
+  slider(box,"Width %",116,Math.round((l.w-.04f)*100),p->{l.w=.04f+p/100f;l.clamp();if(editor!=null)editor.invalidate();});
+  slider(box,"Height %",118,Math.round((l.h-.02f)*100),p->{l.h=.02f+p/100f;l.clamp();if(editor!=null)editor.invalidate();});
+  LinearLayout acts=new LinearLayout(this);acts.setOrientation(LinearLayout.HORIZONTAL);
+  String[] an={"⧉ Duplicate",l.visible?"🙈 Hide":"👁 Show",l.locked?"🔓 Unlock":"🔒 Lock","🗑 Delete"};
+  for(int i=0;i<4;i++){final int ai=i;Button b=new Button(this);b.setText(an[i]);b.setTextSize(12);
+   b.setTextColor(Color.WHITE);b.setBackground(gd(ai==3?RED2:PANEL2,12,LINE));
+   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(52),1);
+   p.setMargins(dp(2),dp(6),dp(2),dp(4));b.setLayoutParams(p);
+   b.setOnClickListener(v->{if(ai==0)duplicateLayer(idx);
+    else if(ai==1){l.visible=!l.visible;saveLayers();refreshEditor();}
+    else if(ai==2){l.locked=!l.locked;saveLayers();refreshEditor();}
+    else deleteLayer(idx);});
+   acts.addView(b);}
+  box.addView(acts);
+  ScrollView sv=new ScrollView(this);sv.addView(box);
+  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("✎ "+l.name+" — "+l.typeName())
+   .setView(sv).setPositiveButton("✓ Done",null).create();
+  dlg.setOnDismissListener(d->{l.name=nameIn.getText().toString().trim().isEmpty()?l.name:nameIn.getText().toString().trim();
+   saveLayers();refreshEditor();log(l.name+" style saved — preview = export.");});
+  dlg.show();}
+ void applyBuiltinPreset(int which){pushUndo();
+  for(Layer l:layers){
+   if(which==0){ // Classic
+    if(l.type==Layer.SUB){l.color=Color.WHITE;l.outlineW=0;l.bgOpacity=0;l.font=0;l.sizePct=4.5f;}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLACK;l.opacity=1;l.radiusPct=0;}
+    if(l.type==Layer.WM){l.color=Color.WHITE;l.font=0;}}
+   else if(which==1){ // Gold
+    if(l.type==Layer.SUB){l.color=0xFFFFD54F;l.outlineW=14;l.outlineColor=Color.BLACK;l.bgOpacity=.55f;l.bgColor=Color.BLACK;l.font=2;l.radiusPct=40;}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLUR;l.radiusPct=30;}
+    if(l.type==Layer.WM){l.color=0xFFFFD54F;l.outlineW=10;l.outlineColor=Color.BLACK;}}
+   else if(which==2){ // Minimal
+    if(l.type==Layer.SUB){l.color=Color.WHITE;l.outlineW=0;l.bgOpacity=0;l.shadow=false;l.font=1;l.sizePct=3.8f;}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLUR;l.opacity=.85f;}
+    if(l.type==Layer.WM){l.opacity=.8f;l.sizePct=3f;}}
+   else{ // Big Sub
+    if(l.type==Layer.SUB){l.color=Color.WHITE;l.outlineW=18;l.outlineColor=Color.BLACK;l.bgOpacity=.65f;l.sizePct=6.5f;l.font=0;l.radiusPct=50;}
+    if(l.type==Layer.COVER){l.coverStyle=Layer.COVER_BLACK;l.radiusPct=20;}}}
+  saveLayers();refreshEditor();log("Preset applied (Undo can revert).");}
+ void showPresetsDialog(){
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+  box.setPadding(dp(16),dp(6),dp(16),dp(6));
+  box.addView(tv("Built-in styles (apply to cover/subtitle/watermark)",13,TXT,true));
+  String[] built={"Classic","🏆 Gold","Minimal","🔠 Big Subtitle"};
+  for(int i=0;i<built.length;i++){final int bi=i;Button b=bigBtn(built[i],false);
+   b.setOnClickListener(v->applyBuiltinPreset(bi));box.addView(b);}
+  box.addView(tv("My presets — save full layer layout + styles",13,TXT,true));
+  EditText nameIn=edit("Preset name e.g. My Drama Style",1);box.addView(nameIn);
+  Button save=bigBtn("💾 SAVE CURRENT AS PRESET",true);
+  save.setOnClickListener(v->{String n=nameIn.getText().toString().trim();
+   if(n.isEmpty()){toast("Type preset name first bro");return;}
+   prefs.edit().putString("preset_"+n,Layer.listToJson(layers)).apply();
+   log("Preset saved: "+n);toast("Preset saved ✅ "+n);showPresetsDialog();});
+  box.addView(save);
+  java.util.List<String> names=new ArrayList<>();
+  for(String k:prefs.getAll().keySet())if(k.startsWith("preset_"))names.add(k.substring(7));
+  Collections.sort(names);
+  if(names.isEmpty())box.addView(tv("No saved presets yet.",12,MUT,false));
+  for(String n:names){
+   LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+   row.setGravity(Gravity.CENTER_VERTICAL);
+   row.addView(tv("★ "+n,15,TXT,true),new LinearLayout.LayoutParams(0,-2,1));
+   Button load=new Button(this);load.setText("LOAD");load.setTextColor(Color.WHITE);
+   load.setBackground(gd(RED,12,LINE));load.setLayoutParams(new LinearLayout.LayoutParams(dp(84),dp(48)));
+   load.setOnClickListener(v->{pushUndo();
+    layers=Layer.listFromJson(prefs.getString("preset_"+n,"[]"));
+    selLayer=-1;saveLayers();refreshEditor();log("Preset loaded: "+n);});
+   row.addView(load);
+   Button del=new Button(this);del.setText("🗑");del.setTextColor(Color.WHITE);
+   del.setBackground(gd(PANEL2,12,LINE));del.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(48)));
+   del.setOnClickListener(v->{prefs.edit().remove("preset_"+n).apply();showPresetsDialog();});
+   row.addView(del);box.addView(row);}
+  ScrollView sv=new ScrollView(this);sv.addView(box);
+  new AlertDialog.Builder(this).setTitle("★ Style Presets").setView(sv)
+   .setPositiveButton("✓ Done",null).show();}
+
  protected void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("zhkh",MODE_PRIVATE);
-  loadOverlayPrefs();
+  loadOverlayPrefs();loadLayers();
   updateMgr=new UpdateManager(this,prefs,new UpdateManager.Host(){
    public void log(String m){MainActivity.this.log(m);}
    public void toast(String m){MainActivity.this.toast(m);}
    public boolean busy(){return working;}});
-  sreymom=prefs.getBoolean("sreymom",false);naturalVoice=prefs.getBoolean("natural_voice",true);renderMode=prefs.getInt("render_mode",0);
+  sreymom=prefs.getBoolean("sreymom",false);naturalVoice=prefs.getBoolean("natural_voice",true);renderMode=prefs.getInt("render_mode",3);
+  if(!prefs.getBoolean("v31_auto_migrated",false)){renderMode=3;
+   prefs.edit().putInt("render_mode",3).putBoolean("v31_auto_migrated",true).apply();}
   buildUi();
   tts=new TextToSpeech(this,s->{ttsReady=s==TextToSpeech.SUCCESS;if(ttsReady){int r=tts.setLanguage(new Locale("km","KH"));ttsReady=ttsReady&&(r!=TextToSpeech.LANG_MISSING_DATA&&r!=TextToSpeech.LANG_NOT_SUPPORTED);}});
   if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
@@ -287,7 +566,7 @@ public class MainActivity extends Activity {
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   TextView n=tv("N",28,Color.WHITE,true);n.setGravity(Gravity.CENTER);n.setBackground(grad());n.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));head.addView(n);
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.0 ANDROID FULL",13,MUT,false));
+  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.3 ANDROID FULL",13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   readyPill=tv("● READY",14,GREEN,true);readyPill.setPadding(dp(14),dp(8),dp(14),dp(8));readyPill.setBackground(gd(0xFF0E2A20,24,0xFF14532D));head.addView(readyPill);root.addView(head);
   // steps
@@ -300,6 +579,8 @@ public class MainActivity extends Activity {
   videoBox=new FrameLayout(this);videoBox.setBackgroundColor(Color.BLACK);videoBox.setClipChildren(true);
   FrameLayout.LayoutParams bp0=new FrameLayout.LayoutParams(-1,-1);bp0.gravity=Gravity.CENTER;vf.addView(videoBox,bp0);
   video=new VideoView(this);videoBox.addView(video,new FrameLayout.LayoutParams(-1,-1));
+  thumbView=new ImageView(this);thumbView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+  thumbView.setVisibility(View.GONE);videoBox.addView(thumbView,new FrameLayout.LayoutParams(-1,-1));
   video.setOnPreparedListener(mp->{try{mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);}catch(Exception ignored){}
    if(!video.isPlaying())video.seekTo(Math.min(100,Math.max(0,video.getDuration()-1)));});
   coverBox=new View(this);coverBox.setBackgroundColor(0xCC111111);
@@ -312,27 +593,49 @@ public class MainActivity extends Activity {
   overlayHandle.setBackground(gd(RED,15,Color.WHITE));overlayHandle.setVisibility(View.GONE);
   FrameLayout.LayoutParams hp0=new FrameLayout.LayoutParams(dp(30),dp(30));hp0.gravity=Gravity.TOP|Gravity.START;
   videoBox.addView(overlayHandle,hp0);attachHandleTouch();
-  attachOverlayTouch(coverBox,OV_COVER);attachOverlayTouch(subOverlay,OV_SUB);attachOverlayTouch(wmOverlay,OV_WM);
+  coverBox.setVisibility(View.GONE);subOverlay.setVisibility(View.GONE);wmOverlay.setVisibility(View.GONE);overlayHandle.setVisibility(View.GONE);
+  editor=new EditorView(this);editor.host=new EditorView.Host(){
+   public void onSelect(int idx){selLayer=idx;refreshEditor();}
+   public void onChanged(boolean commit){saveLayers();refreshEditor();}
+   public void onDoubleTap(int idx){selLayer=idx;editLayerStyle(idx);}
+   public void onLongPress(int idx){selLayer=idx;showLayerMenu(idx);}};
+  videoBox.addView(editor,new FrameLayout.LayoutParams(-1,-1));
   playOverlay=tv("▶",34,Color.WHITE,true);((TextView)playOverlay).setGravity(Gravity.CENTER);
   FrameLayout.LayoutParams pp=new FrameLayout.LayoutParams(dp(78),dp(78));pp.gravity=Gravity.CENTER;videoBox.addView(playOverlay,pp);
   vf.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{if(r-l!=or-ol)updatePreviewGeometry();});
-  playOverlay.setClickable(false);coverBox.bringToFront();subOverlay.bringToFront();wmOverlay.bringToFront();overlayHandle.bringToFront();vf.setOnClickListener(v->{if(videoUri==null){pickVideo();return;}if(video.isPlaying()){video.pause();playOverlay.setVisibility(View.VISIBLE);}else{video.start();playOverlay.setVisibility(View.GONE);}});
+  playOverlay.setClickable(false);if(editor!=null)editor.bringToFront();vf.setOnClickListener(v->{if(videoUri==null){pickVideo();return;}if(video.isPlaying()){video.pause();playOverlay.setVisibility(View.VISIBLE);if(thumbView!=null&&thumbView.getDrawable()!=null)thumbView.setVisibility(View.VISIBLE);}else{video.start();playOverlay.setVisibility(View.GONE);if(thumbView!=null)thumbView.setVisibility(View.GONE);}});
   root.addView(vf);
   fileTxt=tv("No video yet — tap IMPORT VIDEO",13,MUT,false);fileTxt.setGravity(Gravity.CENTER);root.addView(fileTxt);
   overlayHint=tv("Tap cover / subtitle / watermark in preview to edit directly",12,MUT,false);
   overlayHint.setGravity(Gravity.CENTER);overlayHint.setPadding(dp(8),dp(6),dp(8),dp(2));root.addView(overlayHint);
   overlayBar=new LinearLayout(this);overlayBar.setOrientation(LinearLayout.HORIZONTAL);overlayBar.setVisibility(View.VISIBLE);
-  String[] barNames={"✎ Edit","🗑 Delete","↺ Reset","Show all","✓ Done"};
+  String[] barNames={"✎ Style","☰ Layers","+ Text","+ Logo","✓ Done"};
   for(int i=0;i<barNames.length;i++){final int bi=i;Button bb=new Button(this);bb.setText(barNames[i]);bb.setTextSize(13);
    bb.setTypeface(Typeface.DEFAULT_BOLD);bb.setTextColor(Color.WHITE);bb.setBackground(gd(bi==0?RED:PANEL2,14,LINE));
    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(50),1);p.setMargins(dp(2),dp(4),dp(2),dp(4));bb.setLayoutParams(p);
-   bb.setOnClickListener(v->{if(bi<3&&ovSelected<0)toast("Tap cover / subtitle / watermark in preview first bro");else if(bi==0&&ovSelected>=0)editOverlay(ovSelected);
-    else if(bi==1&&ovSelected>=0)setOvVisible(ovSelected,false);
-    else if(bi==2&&ovSelected>=0)resetOverlay(ovSelected);
-    else if(bi==3){ovVisible[0]=ovVisible[1]=ovVisible[2]=true;saveOverlayPrefs();syncOverlaySwitches();refreshOverlay();}
-    else selectOverlay(-1);});
+   bb.setOnClickListener(v->{if(bi==0){if(selLayer<0)toast("Tap a layer in preview first bro");else editLayerStyle(selLayer);}
+    else if(bi==1)showLayersDialog();
+    else if(bi==2)addTextLayer();
+    else if(bi==3)pickLogo();
+    else{selLayer=-1;refreshEditor();}});
    overlayBar.addView(bb);}
   root.addView(overlayBar);
+  LinearLayout bar2=new LinearLayout(this);bar2.setOrientation(LinearLayout.HORIZONTAL);
+  undoBtn=toolBtn(bar2,"↩ Undo",v->doUndo());redoBtn=toolBtn(bar2,"↪ Redo",v->doRedo());
+  toolBtn(bar2,"▦ Safe zone",v->{safeZoneOn=!safeZoneOn;if(editor!=null){editor.safeZone=safeZoneOn;editor.invalidate();}
+   toast("Safe zone "+(safeZoneOn?"ON":"OFF"));});
+  toolBtn(bar2,"★ Presets",v->showPresetsDialog());
+  toolBtn(bar2,"↺ Reset all",v->{pushUndo();layers=defaultLayers();selLayer=-1;saveLayers();refreshEditor();log("Layers reset to default.");});
+  root.addView(bar2);
+  nudgeBar=new LinearLayout(this);nudgeBar.setOrientation(LinearLayout.HORIZONTAL);nudgeBar.setGravity(Gravity.CENTER);
+  nudgeBar.addView(tv("Nudge ",12,MUT,true));
+  String[] nudges={"◀","▲","▼","▶","◎ Center"};
+  for(int i=0;i<nudges.length;i++){final int ni=i;Button nb=new Button(this);nb.setText(nudges[i]);
+   nb.setTextColor(Color.WHITE);nb.setBackground(gd(PANEL2,12,LINE));nb.setTextSize(14);
+   LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(ni==4?dp(96):dp(56),dp(46));
+   np.setMargins(dp(2),dp(3),dp(2),dp(3));nb.setLayoutParams(np);
+   nb.setOnClickListener(v->nudgeLayer(ni));nudgeBar.addView(nb);}
+  root.addView(nudgeBar);
   TextView kh=tv("ពិភពរឿងភាគថ្មីៗ",19,TXT,true);kh.setGravity(Gravity.CENTER);kh.setPadding(0,dp(10),0,dp(2));root.addView(kh);
   Button imp=bigBtn("+  IMPORT VIDEO",true);imp.setOnClickListener(v->pickVideo());root.addView(imp);
   TextView impSub=tv("Tap to replace or upload MP4",12,MUT,false);impSub.setGravity(Gravity.CENTER);root.addView(impSub);
@@ -352,24 +655,29 @@ public class MainActivity extends Activity {
   root.addView(qr);refreshQuality();
   Button compare=bigBtn("▶▶  COMPARE NATURAL vs BALANCED",false);
   compare.setOnClickListener(v->compareVoice());root.addView(compare);
-  root.addView(tv("Render smooth",16,TXT,true));
-  root.addView(tv("Smooth = 720p30 default, fastest + smooth playback. Balanced = 1080p30. Quality = 1080p30 higher bitrate.",12,MUT,false));
-  LinearLayout rr=new LinearLayout(this);rr.setOrientation(LinearLayout.HORIZONTAL);rr.setPadding(0,dp(6),0,dp(4));
-  smoothBtn=new Button(this);smoothBtn.setText("⚡ SMOOTH");
+  root.addView(tv("Render smooth — all file sizes",16,TXT,true));
+  root.addView(tv("AUTO (recommended) chooses 540p/720p/900p/1080p + workers from duration, size, resolution, RAM, heat and battery. Small = Balanced, long = 720p, huge = low-memory streaming. Manual modes still available.",12,MUT,false));
+  LinearLayout rr=new LinearLayout(this);rr.setOrientation(LinearLayout.HORIZONTAL);rr.setPadding(0,dp(6),0,dp(2));
+  LinearLayout rr2=new LinearLayout(this);rr2.setOrientation(LinearLayout.HORIZONTAL);rr2.setPadding(0,dp(2),0,dp(4));
+  autoBtn=new Button(this);autoBtn.setText("✦ AUTO");
+  smoothBtn=new Button(this);smoothBtn.setText("⚡ SMOOTH 720");
   balancedRenderBtn=new Button(this);balancedRenderBtn.setText("⚖ BALANCED");
   qualityBtn=new Button(this);qualityBtn.setText("◆ QUALITY");
-  Button[] rbs={smoothBtn,balancedRenderBtn,qualityBtn};
-  for(int i=0;i<rbs.length;i++){final int m=i;rbs[i].setTypeface(Typeface.DEFAULT_BOLD);rbs[i].setTextSize(14);
-   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(56),1);p.setMargins(dp(3),0,dp(3),0);rbs[i].setLayoutParams(p);rr.addView(rbs[i]);
-   rbs[i].setOnClickListener(v->{renderMode=m;prefs.edit().putInt("render_mode",m).apply();refreshRenderMode();log("Render mode: "+renderModeName());});}
-  root.addView(rr);refreshRenderMode();
+  Button[] rbs={autoBtn,smoothBtn,balancedRenderBtn,qualityBtn};int[] rmodes={3,0,1,2};
+  for(int i=0;i<rbs.length;i++){final int m=rmodes[i];rbs[i].setTypeface(Typeface.DEFAULT_BOLD);rbs[i].setTextSize(14);
+   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(56),1);p.setMargins(dp(3),0,dp(3),0);rbs[i].setLayoutParams(p);
+   (i<2?rr:rr2).addView(rbs[i]);
+   rbs[i].setOnClickListener(v->{renderMode=m;prefs.edit().putInt("render_mode",m).apply();refreshRenderMode();refreshPerfText();log("Render mode: "+renderModeName());});}
+  root.addView(rr);root.addView(rr2);refreshRenderMode();
+  perfTxt=tv("Performance: import a video — AUTO profile + disk/battery check shows here.",12,MUT,false);
+  perfTxt.setPadding(dp(4),dp(4),dp(4),dp(4));root.addView(perfTxt);
   // toggles
   sfxSw=toggle(root,"🔊  Khmer + SFX","Keep original background sound & effects",prefs.getBoolean("sfx",true));
   coverSw=toggle(root,"▦  Cover Chinese","Auto bottom blur for original subtitles",prefs.getBoolean("cover",true));
   subSw=toggle(root,"CC  Khmer subtitle","Render hardcoded subtitles on video",prefs.getBoolean("subs",false));
   ovVisible[OV_COVER]=coverSw.isChecked();ovVisible[OV_SUB]=subSw.isChecked();
-  coverSw.setOnCheckedChangeListener((v,c)->{ovVisible[OV_COVER]=c;saveOverlayPrefs();refreshOverlay();});
-  subSw.setOnCheckedChangeListener((v,c)->{ovVisible[OV_SUB]=c;saveOverlayPrefs();refreshOverlay();});
+  coverSw.setOnCheckedChangeListener((v,c)->{Layer l=firstLayer(Layer.COVER);if(l!=null&&l.visible!=c){pushUndo();l.visible=c;saveLayers();refreshEditor();}});
+  subSw.setOnCheckedChangeListener((v,c)->{Layer l=firstLayer(Layer.SUB);if(l!=null&&l.visible!=c){pushUndo();l.visible=c;saveLayers();refreshEditor();}});
   sfxSw.setOnCheckedChangeListener((v,c)->prefs.edit().putBoolean("sfx",c).apply());
   // standalone on-phone pipeline (NO PC)
   LinearLayout pc=card(colB);pc.addView(tv("📱  FULL ANDROID — NO PC NEEDED",17,TXT,true));
@@ -395,7 +703,9 @@ public class MainActivity extends Activity {
   Button testSound=bigBtn("▶  TEST DONE SOUND",false);
   testSound.setOnClickListener(v->{playDoneAlert(true);log("Test done sound (100% alert).");});pc.addView(testSound);
   dlBtn=bigBtn("⬇  SAVE KHMER MP4 TO DOWNLOADS",false);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);dlBtn.setOnClickListener(v->saveResult());pc.addView(dlBtn);
-  Button cancel=bigBtn("■  STOP",false);cancel.setOnClickListener(v->{cancelFlag=true;log("Stopping… checkpoint (script) kept.");});pc.addView(cancel);
+  Button cancel=bigBtn("■  STOP",false);cancel.setOnClickListener(v->{cancelFlag=true;
+   java.util.concurrent.ExecutorService pool=activePool;if(pool!=null)pool.shutdownNow();
+   log("Stopping… checkpoints kept (listen/script/translate/voice/render stage), temp parts cleaned.");});pc.addView(cancel);
   // script card
   LinearLayout ph=card(colB);ph.addView(tv("🎙  CHINESE SCRIPT",17,TXT,true));
   ph.addView(tv("Auto-filled by ONE-CLICK listen. Edit if needed, tap MIC, or paste lines. Optional time per line: 00:05 你好…  No time = auto spread over video.",13,MUT,false));
@@ -412,7 +722,7 @@ public class MainActivity extends Activity {
   Button srt=bigBtn("⬇  EXPORT SRT",false);srt.setOnClickListener(v->exportSrt());ph.addView(srt);
   // realtime in-app update
   LinearLayout up=card(colB);up.addView(tv("🚀  APP UPDATE — REALTIME",17,TXT,true));
-  up.addView(tv("Current v3.0 (12). Auto-check on launch every 6h, popup only when newer. Download + install directly in app. Manual CHECK UPDATE bypasses throttle/Later/Skip.",13,MUT,false));
+  up.addView(tv("Current v3.3 (15). Every check reads BOTH version.json + GitHub Releases and picks the highest — stale version.json can no longer hide a new Release. Launch auto-check max every 10 min; CHECK UPDATE NOW always realtime. Popup only when newer; download + install directly in app.",13,MUT,false));
   Button checkUp=bigBtn("🔄  CHECK UPDATE NOW",true);
   checkUp.setOnClickListener(v->{if(updateMgr!=null)updateMgr.check(true);});up.addView(checkUp);
   up.addView(tv("Update source (version.json URL) — empty = GitHub default",13,TXT,true));
@@ -429,7 +739,7 @@ public class MainActivity extends Activity {
   up.addView(ur);
   // history + log
   LinearLayout hi=card(colB);hi.addView(tv("🕘  HISTORY / DOWNLOADS",17,TXT,true));historyTxt=tv(prefs.getString("history","No downloads yet."),13,MUT,false);hi.addView(historyTxt);
-  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.0 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
+  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.3 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
   // responsive assembly: phone centered max-width, tablet portrait wider, tablet landscape two-pane
   if(twoPane){
    LinearLayout panes=new LinearLayout(this);panes.setOrientation(LinearLayout.HORIZONTAL);
@@ -462,7 +772,7 @@ public class MainActivity extends Activity {
     if(low.startsWith("error:")||low.contains("<!doctype")||low.contains("<html")||low.contains("no script bro"))continue;
     if(keep.length()>0)keep.append("\n");keep.append(shortErr(ln));}
    if(keep.length()>0)logTxt.setText(keep.toString());}
-  refreshStaleState();
+  refreshEditor();refreshStaleState();
  }
  void refreshStaleState(){
   boolean hasScript=(zhText!=null&&!zhText.getText().toString().trim().isEmpty())||(kmText!=null&&!kmText.getText().toString().trim().isEmpty());
@@ -489,9 +799,72 @@ public class MainActivity extends Activity {
   naturalBtn.setBackground(naturalVoice?grad():gd(PANEL2,16,LINE));naturalBtn.setTextColor(Color.WHITE);
   balancedBtn.setBackground(!naturalVoice?grad():gd(PANEL2,16,LINE));balancedBtn.setTextColor(Color.WHITE);});}
  String voiceQuality(){return naturalVoice?VoiceEngine.NATURAL:VoiceEngine.BALANCED;}
- String renderModeName(){return renderMode==2?"Quality 1080p30":renderMode==1?"Balanced 1080p30":"Smooth 720p30";}
- void refreshRenderMode(){ui(()->{Button[] a={smoothBtn,balancedRenderBtn,qualityBtn};
-  for(int i=0;i<a.length;i++)if(a[i]!=null){a[i].setBackground(i==renderMode?grad():gd(PANEL2,16,LINE));a[i].setTextColor(Color.WHITE);}});}
+ String renderModeName(){return renderMode==3?"AUTO all-size":renderMode==2?"Quality 1080p30":renderMode==1?"Balanced 1080p30":"Smooth 720p30";}
+ void refreshRenderMode(){ui(()->{Button[] a={autoBtn,smoothBtn,balancedRenderBtn,qualityBtn};int[] modes={3,0,1,2};
+  for(int i=0;i<a.length;i++)if(a[i]!=null){a[i].setBackground(modes[i]==renderMode?grad():gd(PANEL2,16,LINE));a[i].setTextColor(Color.WHITE);}});}
+ void refreshPerfText(){
+  if(perfTxt==null)return;
+  if(videoUri==null||lastProbe==null){ui(()->perfTxt.setText("Performance: import a video — AUTO profile + disk/battery check shows here."));return;}
+  lastProfile=PerfEngine.choose(this,renderMode,lastProbe);
+  PerfEngine.Power pw=PerfEngine.power(this);
+  long need=PerfEngine.estimateTempBytes(lastProbe,lastProfile);
+  long free=PerfEngine.freeBytes(getCacheDir());
+  String txt="Performance: "+lastProbe.label()+" → "+lastProfile.label()+" ("+lastProfile.reason+")"
+   +" · temp need ~"+PerfEngine.mb(need)+" · free "+PerfEngine.mb(free)+" · "+pw.label();
+  ui(()->perfTxt.setText(txt));
+ }
+ String videoFingerprint(PerfEngine.Probe pr){
+  String raw=String.valueOf(videoUri)+"|"+videoName+"|"+(pr==null?0:pr.durMs)+"|"+(pr==null?0:pr.sizeBytes);
+  try{byte[] d=java.security.MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+   StringBuilder h=new StringBuilder();for(int i=0;i<12;i++)h.append(String.format("%02x",d[i]));return h.toString();}
+  catch(Exception e){return String.valueOf(raw.hashCode());}
+ }
+ void loadThumbnailAsync(Uri uri,PerfEngine.Probe pr){
+  new Thread(()->{
+   try{
+    File dir=new File(getCacheDir(),"thumbs");dir.mkdirs();
+    File f=new File(dir,videoFingerprint(pr)+".jpg");
+    Bitmap bm=null;
+    if(f.exists()&&f.length()>0){
+     BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=2;
+     bm=BitmapFactory.decodeFile(f.getAbsolutePath(),o);PerfEngine.touch(f);
+    }
+    if(bm==null){
+     MediaMetadataRetriever m=new MediaMetadataRetriever();
+     try{m.setDataSource(this,uri);
+      long atUs=Math.min(1000000L,Math.max(0,pr.durMs*500L));
+      Bitmap full=m.getFrameAtTime(atUs,MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+      if(full!=null){
+       int maxW=640;float scale=Math.min(1f,(float)maxW/Math.max(1,full.getWidth()));
+       int w=Math.max(2,Math.round(full.getWidth()*scale)),h=Math.max(2,Math.round(full.getHeight()*scale));
+       bm=Bitmap.createScaledBitmap(full,w,h,true);
+       if(bm!=full)full.recycle();
+       try(FileOutputStream o=new FileOutputStream(f)){bm.compress(Bitmap.CompressFormat.JPEG,78,o);}
+      }
+     }finally{try{m.release();}catch(Exception ignored){}}
+    }
+    PerfEngine.pruneDir(dir,lastProfile!=null?lastProfile.thumbCacheCap:32L*1024*1024,f.getName());
+    final Bitmap show=bm;
+    if(show!=null&&uri.equals(videoUri))ui(()->{if(thumbView!=null){thumbView.setImageBitmap(show);thumbView.setVisibility(View.VISIBLE);}
+     playOverlay.bringToFront();if(editor!=null)editor.bringToFront();});
+   }catch(Exception ignored){}
+  }).start();
+ }
+ void pruneCaches(PerfEngine.Profile pr){
+  try{
+   PerfEngine.pruneDir(new File(getFilesDir(),"voice_cache_v26"),pr.voiceCacheCap,null);
+   PerfEngine.pruneDir(new File(getCacheDir(),"thumbs"),pr.thumbCacheCap,null);
+   File dub=new File(getCacheDir(),"dub");File[] fs=dub.listFiles();
+   if(fs!=null)for(File f:fs){String n=f.getName();
+    if(n.endsWith(".tmp")||n.endsWith(".part")||n.startsWith("line"))f.delete();}
+   // Bound translation cache in prefs (LRU approx: excess entries dropped).
+   Map<String,?> all=prefs.getAll();List<String> tr=new ArrayList<>();
+   for(String k:all.keySet())if(k.startsWith("tr_"))tr.add(k);
+   if(tr.size()>5000){SharedPreferences.Editor e=prefs.edit();
+    for(int i=0;i<tr.size()-5000;i++)e.remove(tr.get(i));e.apply();
+    log("Cache prune: translation cache capped at 5000 lines.");}
+  }catch(Exception ignored){}
+ }
  void compareVoice(){
   log("Compare sample: 1) NATURAL then 2) BALANCED — "+(sreymom?"Sreymom":"Piseth")+" (engine labelled in log).");
   new Thread(()->{try{
@@ -520,20 +893,31 @@ public class MainActivity extends Activity {
  EditText edit(String hint,int lines){EditText e=new EditText(this);e.setHint(hint);e.setTextColor(TXT);e.setHintTextColor(MUT);e.setBackground(gd(0xFF0B0D14,14,LINE));e.setPadding(dp(14),dp(12),dp(14),dp(12));e.setMinLines(lines);e.setGravity(Gravity.TOP);e.setLayoutParams(lp(-1,-2,7,7));return e;}
  void pickVideo(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("video/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,42);}
  protected void onActivityResult(int req,int res,Intent data){super.onActivityResult(req,res,data);
+  if(req==43&&res==RESULT_OK&&data!=null&&data.getData()!=null){addLogoLayer(data.getData());return;}
   if(req==42&&res==RESULT_OK&&data!=null){videoUri=data.getData();videoName=queryName(videoUri);
    try{getContentResolver().takePersistableUriPermission(videoUri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
    video.setVideoURI(videoUri);video.seekTo(100);playOverlay.setVisibility(View.VISIBLE);
-   long dur=0;try{MediaMetadataRetriever m=new MediaMetadataRetriever();m.setDataSource(this,videoUri);dur=Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION))/1000;
-    String w=m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),h=m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),rot=m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-    if(w!=null&&h!=null){videoW=Integer.parseInt(w);videoH=Integer.parseInt(h);if("90".equals(rot)||"270".equals(rot)){int t=videoW;videoW=videoH;videoH=t;}}m.release();}catch(Exception ignored){}
-   updatePreviewGeometry();
-   fileTxt.setText(videoName+"  •  "+(dur/60)+":"+String.format("%02d",dur%60));setStep(1);clearError("Video ready bro — tap ONE-CLICK.");log("Imported "+videoName);
+   if(thumbView!=null){thumbView.setImageBitmap(null);thumbView.setVisibility(View.GONE);}
+   fileTxt.setText(videoName+"  •  probing…");setStep(1);
+   final Uri uri=videoUri;
+   new Thread(()->{
+    PerfEngine.Probe pr=PerfEngine.probe(this,uri);
+    if(!uri.equals(videoUri))return;
+    lastProbe=pr;
+    if(pr.w>0&&pr.h>0){videoW=pr.w;videoH=pr.h;}
+    lastProfile=PerfEngine.choose(this,renderMode,pr);
+    ui(()->{updatePreviewGeometry();
+     fileTxt.setText(videoName+"  •  "+pr.label());refreshPerfText();});
+    log("Imported "+videoName+" · "+pr.label()+" → "+lastProfile.label());
+    loadThumbnailAsync(uri,pr);
+   }).start();
+   clearError("Video ready bro — tap ONE-CLICK.");
   }}
  String queryName(Uri u){String n="video.mp4";try(Cursor c=getContentResolver().query(u,null,null,null,null)){if(c!=null&&c.moveToFirst()){int i=c.getColumnIndex(OpenableColumns.DISPLAY_NAME);if(i>=0)n=c.getString(i);}}catch(Exception ignored){}return n;}
  String readAll(InputStream in)throws Exception{ByteArrayOutputStream o=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;while((n=in.read(buf))>0)o.write(buf,0,n);return o.toString("UTF-8");}
  String httpGet(String url)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
   c.setConnectTimeout(8000);c.setReadTimeout(30000);
-  c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 14) NPRO-Dub/3.0");
+  c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 14) NPRO-Dub/3.1");
   c.setRequestProperty("Accept","application/json,text/plain,*/*");
   int code=c.getResponseCode();InputStream in=code>=400?c.getErrorStream():c.getInputStream();
   String s=in==null?"":readAll(in);
@@ -611,21 +995,39 @@ public class MainActivity extends Activity {
   List<Parsed> parsed=new ArrayList<>();
   LinkedHashMap<String,String> done=new LinkedHashMap<>();
   for(String raw:zh.split("\n")){if(raw.trim().isEmpty())continue;Parsed p=parseLine(raw);parsed.add(p);done.put(p.text,null);}
-  // Bounded 2-worker translate, unique lines only; order/checkpoint preserved.
-  java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
-  Map<String,java.util.concurrent.Future<String>> fut=new LinkedHashMap<>();
-  for(String text:done.keySet())fut.put(text,pool.submit(()->translateOne(text)));
-  pool.shutdown();
-  for(Map.Entry<String,java.util.concurrent.Future<String>> e:fut.entrySet()){
-   try{done.put(e.getKey(),e.getValue().get());}
-   catch(Exception ex){log("Translate line failed ("+shortErr(ex.getCause()!=null?ex.getCause():ex)+") — kept successes.");}
-   StringBuilder partialB=new StringBuilder();
-   for(Parsed p:parsed){String km=done.get(p.text);if(km==null)continue;
-    if(p.ms>=0)partialB.append(fmtTime(p.ms)).append(" ");partialB.append(km).append("\n");}
-   String partial=partialB.toString().trim();
-   prefs.edit().putString("km_script",partial).apply();
-   ui(()->{if(kmText!=null)kmText.setText(partial);});
-  }
+  int workers=lastProfile!=null?Math.max(1,Math.min(2,lastProfile.workers)):2;
+  List<String> unique=new ArrayList<>(done.keySet());
+  java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(workers);
+  activePool=pool;
+  int window=Math.max(4,workers*8),completed=0;long lastPartialAt=0;
+  try{
+   for(int base=0;base<unique.size();base+=window){
+    if(cancelFlag)break;
+    int endI=Math.min(unique.size(),base+window);
+    Map<String,java.util.concurrent.Future<String>> fut=new LinkedHashMap<>();
+    for(int i=base;i<endI;i++){final String text=unique.get(i);fut.put(text,pool.submit(()->translateOne(text)));}
+    for(Map.Entry<String,java.util.concurrent.Future<String>> e:fut.entrySet()){
+     try{done.put(e.getKey(),e.getValue().get());}
+     catch(Exception ex){
+      if(cancelFlag)break;
+      log("Translate line failed ("+shortErr(ex.getCause()!=null?ex.getCause():ex)+") — kept successes.");}
+     completed++;
+     long now=System.currentTimeMillis();
+     // Partial checkpoint/UI at most every 2s or 25 lines: no O(n^2) rebuild lag on huge scripts.
+     if(now-lastPartialAt>2000||completed%25==0||completed==unique.size()){
+      lastPartialAt=now;
+      StringBuilder partialB=new StringBuilder();
+      for(Parsed p:parsed){String km=done.get(p.text);if(km==null)continue;
+       if(p.ms>=0)partialB.append(fmtTime(p.ms)).append(" ");partialB.append(km).append("\n");}
+      String partial=partialB.toString().trim();
+      prefs.edit().putString("km_script",partial).apply();
+      ui(()->{if(kmText!=null)kmText.setText(partial);});
+      showProgress(48+(int)(4.0*completed/Math.max(1,unique.size())),
+       "Translate ZH → KM "+completed+"/"+unique.size()+" (x"+workers+")");
+     }
+    }
+   }
+  }finally{pool.shutdownNow();if(activePool==pool)activePool=null;}
   StringBuilder out=new StringBuilder();
   for(Parsed p:parsed){String km=done.get(p.text);
    if(km==null){res.fail++;continue;}res.ok++;
@@ -683,7 +1085,8 @@ public class MainActivity extends Activity {
   Collections.sort(lines,(a,b)->Long.compare(a.startMs,b.startMs));
   return lines;
  }
- void phoneDub(){if(working)return;
+ void phoneDub(){phoneDub(false);}
+ void phoneDub(boolean forceGuard){if(working)return;
   boolean needAsr=zhText.getText().toString().trim().isEmpty()&&kmText.getText().toString().trim().isEmpty();
   if(needAsr&&!AsrEngine.modelReady(this)&&!asrConsent){
    new AlertDialog.Builder(this).setTitle("Download Chinese listen model?")
@@ -692,16 +1095,41 @@ public class MainActivity extends Activity {
     .setNegativeButton("Cancel",null).show();
    return;
   }
-  working=true;cancelFlag=false;doneAlertPlayed=false;errorAlertPlayed=false;setReady("WORKING",RED);setStep(1);clearError("Working bro — auto-listen → translate → voice → render.");
+  // Preflight: probe + AUTO profile + disk + thermal/battery guard (no whole-file RAM).
+  PerfEngine.Probe probe=lastProbe!=null?lastProbe:PerfEngine.probe(this,videoUri);
+  lastProbe=probe;lastProfile=PerfEngine.choose(this,renderMode,probe);refreshPerfText();
+  long needBytes=PerfEngine.estimateTempBytes(probe,lastProfile)
+   +(needAsr&&!AsrEngine.modelReady(this)?30L*1024*1024:0);
+  long freeBytes=PerfEngine.freeBytes(getCacheDir());
+  log("Preflight "+probe.label()+" → "+lastProfile.label()+" ("+lastProfile.reason+") · temp ~"
+   +PerfEngine.mb(needBytes)+" · free "+PerfEngine.mb(freeBytes));
+  if(freeBytes<needBytes){
+   String m="Not enough free space bro: need ~"+PerfEngine.mb(needBytes)+" temp, free "
+    +PerfEngine.mb(freeBytes)+". Delete old downloads/cache, then ONE-CLICK (checkpoints kept).";
+   toast(m);log(m);ui(()->status.setText("❌ "+m));setReady("ERROR",RED);return;}
+  PerfEngine.Power pw=PerfEngine.power(this);
+  boolean guard=(pw.thermal>=3)||(pw.batteryPct>=0&&pw.batteryPct<=10&&!pw.charging);
+  if(guard&&!forceGuard){
+   new AlertDialog.Builder(this).setTitle("Phone hot / battery low")
+    .setMessage(pw.label()+"\n\nSuggestion: plug charger + let phone cool, or continue with "
+     +lastProfile.label()+" (workers x"+lastProfile.workers+"). Checkpoints keep progress if you stop.")
+    .setPositiveButton("Continue smooth",(d,w)->phoneDub(true))
+    .setNegativeButton("Pause",null).show();
+   return;}
+  working=true;cancelFlag=false;doneAlertPlayed=false;errorAlertPlayed=false;jobStartAt=System.currentTimeMillis();setReady("WORKING",RED);setStep(1);clearError("Working bro — auto-listen → translate → voice → render.");
   ui(()->{oneClick.setEnabled(false);oneClick.setAlpha(.5f);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);});
   prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).apply();
   new Thread(()->{try{
-   long durMs=0;try{MediaMetadataRetriever m=new MediaMetadataRetriever();m.setDataSource(this,videoUri);durMs=Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));m.release();}catch(Exception ignored){}
+   long durMs=probe.durMs;
+   pruneCaches(lastProfile);
    ui(()->{bar.setProgress(3);progressTxt.setText("Progress: 3%  Auto-listen Chinese");status.setText("Listening Chinese from video on phone…");});
    if(zhText.getText().toString().trim().isEmpty()&&kmText.getText().toString().trim().isEmpty()){
     AsrEngine asr=new AsrEngine(this,new AsrEngine.Cb(){
      public void progress(int pct,String stage){showProgress(Math.max(3,Math.min(45,pct)),stage);}
      public boolean cancelled(){return cancelFlag;}});
+    asr.setPerformance(lastProfile);
+    File asrCk=new File(getCacheDir(),"asr_checkpoint.txt");
+    asr.setCheckpoint(asrCk,videoFingerprint(probe));
     List<String> heard=asr.transcribe(videoUri,durMs);
     String zhJoined=String.join("\n",heard);
     prefs.edit().putString("zh_script",zhJoined).apply();
@@ -715,13 +1143,18 @@ public class MainActivity extends Activity {
    java.util.Set<String> engines=java.util.Collections.synchronizedSet(new java.util.HashSet<>());
    // Voice prefetch: bounded 2 workers (never turbo), each own engine/state.
    final long durMsFinal=durMs;
-   java.util.concurrent.ExecutorService vpool=java.util.concurrent.Executors.newFixedThreadPool(2);
+   int vWorkers=lastProfile!=null?Math.max(1,Math.min(2,lastProfile.workers)):2;
+   java.util.concurrent.ExecutorService vpool=java.util.concurrent.Executors.newFixedThreadPool(vWorkers);
+   activePool=vpool;
    List<java.util.concurrent.Future<?>> vfuts=new ArrayList<>();
    List<Exception> verrors=Collections.synchronizedList(new ArrayList<>());
    java.util.concurrent.atomic.AtomicInteger vdone=new java.util.concurrent.atomic.AtomicInteger();
+   java.util.concurrent.Semaphore vWindow=new java.util.concurrent.Semaphore(Math.max(4,vWorkers*4));
    for(int i=0;i<lines.size();i++){
+    if(cancelFlag)throw new Exception("Cancelled — script checkpoint kept, tap ONE-CLICK to resume.");
+    vWindow.acquire();
     final int idx=i;RenderEngine.Line l=lines.get(i);
-    vfuts.add(vpool.submit(()->{
+    vfuts.add(vpool.submit(()->{try{
      if(cancelFlag)throw new Exception("Cancelled — script checkpoint kept, tap ONE-CLICK to resume.");
      VoiceEngine ve=new VoiceEngine(this,m->log(m));
      l.wav=ve.synth(l.km,sreymom,voiceQuality());engines.add(ve.lastEngine);
@@ -730,12 +1163,12 @@ public class MainActivity extends Activity {
      l.wav=ve.fitToSlot(l.wav,target);
      if(!ve.lastFit.isEmpty())log("Line "+(idx+1)+" "+ve.lastFit+".");
      int doneN=vdone.incrementAndGet();
-     showProgress(50+(int)(12.0*doneN/lines.size()),"Khmer voice "+doneN+"/"+lines.size()+" ("+(sreymom?"Sreymom":"Piseth")+" online x2)");
+     showProgress(50+(int)(12.0*doneN/lines.size()),"Khmer voice "+doneN+"/"+lines.size()+" ("+(sreymom?"Sreymom":"Piseth")+" online x"+vWorkers+")");
      return null;
-    }));
+    }finally{vWindow.release();}}));
    }
    vpool.shutdown();
-   for(int i=0;i<vfuts.size();i++){
+   try{for(int i=0;i<vfuts.size();i++){
     try{vfuts.get(i).get();}
     catch(Exception ex){
      Throwable cause=ex.getCause()!=null?ex.getCause():ex;
@@ -759,29 +1192,46 @@ public class MainActivity extends Activity {
      engines.add("phone TTS last fallback");
     }
    }
+   }finally{vpool.shutdownNow();if(activePool==vpool)activePool=null;}
    log("Voice engine: "+String.join(", ",engines));
    File dir=new File(getCacheDir(),"dub");dir.mkdirs();
    RenderEngine eng=new RenderEngine(this,new RenderEngine.Cb(){
     public void progress(int pct,String stage){showProgress(Math.max(62,Math.min(100,pct)),stage);}
     public boolean cancelled(){return cancelFlag;}});
-   log("Render mode: "+renderModeName()+" · voice/translate x2 · progress throttled");
-   lastOut=eng.render(videoUri,lines,ovVisible[OV_COVER],ovVisible[OV_SUB],sfxSw.isChecked(),0.12f,dir,renderMode,overlayConfig());
+   eng.setPerformance(lastProfile);
+   log("Render "+lastProfile.label()+" · streaming audio blocks · progress throttled · ETA on");
+   lastOut=eng.render(videoUri,lines,layerVisible(Layer.COVER),layerVisible(Layer.SUB),sfxSw.isChecked(),0.12f,dir,lastProfile.renderMode,overlayConfig());
    log("Output probe: "+eng.lastProbe+" · frames in/out/drop "+eng.framesIn+"/"+eng.framesOut+"/"+eng.framesDropped);
    ui(()->{bar.setProgress(100);progressTxt.setText("Progress: 100% DONE ✅");status.setText("Done on phone! Tap SAVE KHMER MP4.");dlBtn.setEnabled(true);dlBtn.setAlpha(1f);});
    setStep(2);setReady("DONE ✅",GREEN);doneSound();notifyDone();log("DONE 100% on phone — "+lastOut.getName()+" ("+(lastOut.length()/1048576)+" MB)");
   }catch(Exception e){log("Error: "+shortErr(e));ui(()->{bar.setProgress(0);progressTxt.setText("Progress: — stopped");status.setText("❌ "+shortErr(e));});setReady("ERROR",RED);doneSoundErr();}
-  finally{working=false;ui(()->{oneClick.setEnabled(true);oneClick.setAlpha(1f);});}}).start();}
+  finally{working=false;jobStartAt=0;activePool=null;ui(()->{oneClick.setEnabled(true);oneClick.setAlpha(1f);});}}).start();}
  void saveResult(){if(lastOut==null||!lastOut.exists()){toast("No finished video yet bro");return;}
-  new Thread(()->{try{String name="NPRO-Khmer-"+System.currentTimeMillis()+".mp4";Uri dest;
-   if(Build.VERSION.SDK_INT>=29){ContentValues v=new ContentValues();v.put(MediaStore.Downloads.DISPLAY_NAME,name);v.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");v.put(MediaStore.Downloads.RELATIVE_PATH,"Download/NPRO-Dub");dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);}
+  new Thread(()->{Uri dest=null;try{String name="NPRO-Khmer-"+System.currentTimeMillis()+".mp4";
+   if(Build.VERSION.SDK_INT>=29){ContentValues v=new ContentValues();v.put(MediaStore.Downloads.DISPLAY_NAME,name);v.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");v.put(MediaStore.Downloads.RELATIVE_PATH,"Download/NPRO-Dub");v.put(MediaStore.Downloads.IS_PENDING,1);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);}
    else{dest=Uri.fromFile(new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),name));}
-   InputStream in=new FileInputStream(lastOut);if(dest==null)throw new Exception("Save destination unavailable");OutputStream out=getContentResolver().openOutputStream(dest);if(out==null)throw new Exception("Save stream unavailable");byte[] buf=new byte[512*1024];int n;long got=0;
-   while((n=in.read(buf))>0){out.write(buf,0,n);got+=n;}
-   out.close();in.close();
-   String hist=name+"  •  "+(got/1048576)+" MB  •  "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm").format(new Date());
-   prefs.edit().putString("history",(hist+"\n"+prefs.getString("history","")).trim()).apply();
-   ui(()->{historyTxt.setText(prefs.getString("history",""));status.setText("✅ Saved Downloads/NPRO-Dub/"+name);progressTxt.setText("Progress: 100% DONE ✅");bar.setProgress(100);});setReady("DONE ✅",GREEN);log("Saved "+name);
-  }catch(Exception e){log("Save failed: "+shortErr(e));toast("Save failed: "+shortErr(e));}}).start();}
+   if(dest==null)throw new Exception("Save destination unavailable");
+   long total=lastOut.length(),got=0;
+   try(InputStream in=new FileInputStream(lastOut);OutputStream out=getContentResolver().openOutputStream(dest)){
+    if(out==null)throw new Exception("Save stream unavailable");
+    byte[] buf=new byte[1024*1024];int n;long lastAt=0;
+    while((n=in.read(buf))>0){out.write(buf,0,n);got+=n;
+     long now=System.currentTimeMillis();
+     if(now-lastAt>400){lastAt=now;final long g=got;
+      ui(()->{status.setText("Saving… "+PerfEngine.mb(g)+" / "+PerfEngine.mb(total));});}}
+    out.flush();
+   }
+   if(got!=total)throw new Exception("Save size mismatch "+got+"/"+total);
+   if(Build.VERSION.SDK_INT>=29){ContentValues v=new ContentValues();v.put(MediaStore.Downloads.IS_PENDING,0);getContentResolver().update(dest,v,null,null);}
+   String hist=name+"  •  "+PerfEngine.mb(got)+"  •  "+new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm").format(new Date());
+   String[] oldHist=prefs.getString("history","").split("\n");
+   StringBuilder hb=new StringBuilder(hist);
+   for(int i=0;i<Math.min(29,oldHist.length);i++)if(!oldHist[i].trim().isEmpty())hb.append("\n").append(oldHist[i]);
+   prefs.edit().putString("history",hb.toString()).apply();
+   ui(()->{historyTxt.setText(prefs.getString("history",""));status.setText("✅ Saved Downloads/NPRO-Dub/"+name);progressTxt.setText("Progress: 100% DONE ✅");bar.setProgress(100);});setReady("DONE ✅",GREEN);log("Saved "+name+" ("+PerfEngine.mb(got)+", size verified)");
+  }catch(Exception e){
+   if(dest!=null&&Build.VERSION.SDK_INT>=29){try{getContentResolver().delete(dest,null,null);}catch(Exception ignored){}}
+   log("Save failed: "+shortErr(e));toast("Save failed: "+shortErr(e));}}).start();}
  void speakKm(String s){if(s==null||s.trim().isEmpty()){toast("No Khmer text yet bro");return;}
   String first=s.trim().split("\n")[0].replaceAll("^\\d{1,2}:\\d{2} ","");
   playOnlineVoice(first,sreymom);}

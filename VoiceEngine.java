@@ -29,9 +29,9 @@ public class VoiceEngine {
   File dir=new File(ctx.getFilesDir(),"voice_cache_v26");dir.mkdirs();
   String base=md5("v26:"+q+":"+(female?"sreymom:":"piseth:")+clean);
   File edgeWav=new File(dir,base+"_edge.wav"),googleWav=new File(dir,base+"_google.wav");
-  if(edgeWav.exists()&&edgeWav.length()>2048){lastEngine="Edge "+(female?"Sreymom":"Piseth")+" neural (v26 cache)";return edgeWav;}
+  if(edgeWav.exists()&&edgeWav.length()>2048){PerfEngine.touch(edgeWav);lastEngine="Edge "+(female?"Sreymom":"Piseth")+" neural (v26 cache)";return edgeWav;}
   if(!strictEdge&&System.currentTimeMillis()<edgeDownUntil&&googleWav.exists()&&googleWav.length()>2048){
-   lastEngine="Google Khmer TTS fallback natural pitch (v26 cache)";return googleWav;}
+   PerfEngine.touch(googleWav);lastEngine="Google Khmer TTS fallback natural pitch (v26 cache)";return googleWav;}
   Exception last=null;
   if(strictEdge||System.currentTimeMillis()>=edgeDownUntil){
    try{List<Pcm> parts=new ArrayList<>();
@@ -46,7 +46,7 @@ public class VoiceEngine {
     if(!edgeDownLogged){edgeDownLogged=true;
      log.log("Edge voice unavailable ("+shortMsg(last)+") — Google Khmer natural-pitch fallback for this job (labelled, logged once).");}}
   }
-  if(googleWav.exists()&&googleWav.length()>2048){lastEngine="Google Khmer TTS fallback natural pitch (v26 cache)";return googleWav;}
+  if(googleWav.exists()&&googleWav.length()>2048){PerfEngine.touch(googleWav);lastEngine="Google Khmer TTS fallback natural pitch (v26 cache)";return googleWav;}
   for(int attempt=0;attempt<3;attempt++){
    try{List<Pcm> parts=new ArrayList<>();
     for(String chunk:sentenceChunks(clean,170))parts.add(decodeMp3Pcm(googleMp3Chunk(chunk)));

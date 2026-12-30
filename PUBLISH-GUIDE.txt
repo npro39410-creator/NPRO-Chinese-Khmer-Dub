@@ -1,30 +1,33 @@
-NPRO Chinese-Khmer Dub — REALTIME UPDATE PUBLISH GUIDE (v3.0)
+NPRO Chinese-Khmer Dub — REALTIME UPDATE PUBLISH GUIDE (v3.3)
 ==============================================================
-App checks (default, built in):
-  https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json
-Fallback if that fails: GitHub Releases latest of the same repo (first .apk asset).
+ROOT CAUSE FIXED in v3.3: the app used to read version.json FIRST and only
+check GitHub Releases if version.json failed. Live repo had Release v3.2 but
+version.json still v3.0 (12), so old app saw "up to date" and never showed
+the v3.2 popup. Also the app's internal current-version constant was stale.
 
-ONE-TIME SETUP (free GitHub)
-1. Create PUBLIC repo exactly: npro39410-creator/NPRO-Chinese-Khmer-Dub
-2. Upload version.json to the repo root on branch main.
-   (Use NPRO-Chinese-Khmer-Dub-version.json, rename to version.json — already done in the copy named version.json.)
-3. Repo -> Releases -> Draft a new release -> tag v3.0 -> upload ONLY:
-   NPRO-Chinese-Khmer-Dub-v3.0-ANDROID.apk
-   Publish release. The apkUrl inside version.json already points to this exact asset name.
+v3.3 app now, on EVERY check (launch max every 10 min, CHECK UPDATE NOW
+always), reads BOTH in parallel:
+  1. https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json
+  2. GitHub Releases latest (same repo, first .apk asset + its sha256 digest)
+...and picks the HIGHEST versionCode/tag. Log shows exact diagnostic:
+  Update diag: installed vX (code) · version.json=... · releases=... · chosen=...
+Popup shows installed -> latest + source. Skip/Later for an older version is
+cleared automatically when a newer version appears.
 
-EVERY NEW VERSION (example v3.1)
-1. Install/test the new APK yourself first (header badge = proof).
-2. Create Release tag v3.1, upload ONLY the new APK asset.
-3. Edit version.json on main: versionCode +1, versionName, apkUrl (new tag + file name),
-   apkSize + sha256 of the new APK, changelog text. Commit.
-4. Users: app auto-checks on launch (max every 6h) -> popup -> DOWNLOAD NOW ->
-   progress in app -> installer opens. Or tap CHECK UPDATE NOW (bypasses throttle/Later/Skip).
-   No popup when already latest. Later = remind 24h. Skip = never popup that version again.
+PUBLISH A NEW VERSION (example v3.3)
+1. Install/test the new APK yourself first (header badge v3.3 = proof).
+2. GitHub repo -> Releases -> Draft a new release -> tag v3.3 -> upload ONLY:
+   NPRO-Chinese-Khmer-Dub-v3.3-ANDROID.apk -> Publish.
+3. ALSO update version.json on main root (versionCode 15, versionName 3.3,
+   apkUrl, apkSize, sha256, changelog) and commit. (Step 3 is now belt-and-
+   braces: even if you forget it, v3.3+ apps still find the Release. But
+   apps older than v3.3 still need version.json updated to see any update.)
+4. Old app -> CHECK UPDATE NOW -> popup -> DOWNLOAD NOW -> installer.
 
 IMPORTANT
-- v3.0 will NOT popup for v3.0 itself (correct: no popup when latest). First real popup test = publish v3.1,
-  or paste a test version.json URL in the app's APP UPDATE card (SAVE URL; RESET DEFAULT goes back to GitHub).
-- First install from inside app: Android asks "allow install apps" once -> OPEN SETTINGS -> allow -> back, installer opens.
-- Upload ONLY: APK + version.json. NEVER upload keystore, private/, .env, cookies, settings, projects, outputs, model, voice cache.
-- Every future APK must use the same signing key + versionCode+1, or Android refuses install-over.
-- forceUpdate:true in version.json = popup without Later/Skip (use only for critical fix).
+- Upload ONLY: APK + version.json. NEVER keystore, private/, .env, cookies,
+  settings, projects, outputs, model, voice cache.
+- Every future APK: same signing key + versionCode+1, or install-over fails.
+- No popup when installed = latest (correct). Later = 24h, Skip = that
+  version only; a newer version clears both.
+- First in-app install: Android asks "allow install apps" once.
