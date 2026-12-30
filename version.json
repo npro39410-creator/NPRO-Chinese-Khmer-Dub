@@ -1,9 +1,9 @@
 {
-  "versionCode": 16,
-  "versionName": "3.4",
-  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.4/NPRO-Chinese-Khmer-Dub-v3.4-ANDROID.apk",
-  "apkSize": 12719283,
-  "sha256": "df90b34044e8475c0d4c7e730de6a171afaa35ddbf71e5f9e080a722f06d208f",
+  "versionCode": 18,
+  "versionName": "3.6",
+  "apkUrl": "https://github.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/download/v3.6/NPRO-Chinese-Khmer-Dub-v3.6-ANDROID.apk",
+  "apkSize": 12727475,
+  "sha256": "1f031fdc4193214743f682d890fb9c5bfa962ad976d48ee078115be8166914a6",
   "forceUpdate": false,
-  "changelog": "v3.4: ONE watermark only (duplicate layers + legacy double-draw fixed), cover default BLUR real GL blur in export + frosted preview (solid only if you pick Black), background foreground-service dub: leave app/screen off, notification progress + STOP, wake lock, checkpoint RESUME if killed. Editor/update/voice/smooth kept."
+  "changelog": "v3.6 BACKGROUND DEEP FIX: pipeline moved OUT of Activity into foreground JobService executor (application context only), offscreen EGL pbuffer render, wake+wifi lock, notification heartbeat every 2s (% + stage + elapsed, stall labelled), render % mapped so it moves during encode (was stuck 62), auto-save Downloads/NPRO-Dub + DONE sound notification, checkpoint RESUME. Leave app / screen off and dub continues. v3.5 realtime popup + editor/blur/one-watermark kept."
 }

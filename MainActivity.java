@@ -8,7 +8,7 @@ public class MainActivity extends Activity {
  static final int BG=0xFF0B0D14,PANEL=0xFF141924,PANEL2=0xFF1D2230,LINE=0xFF2A3040,RED=0xFFFF3B53,RED2=0xFFE0283E,TXT=0xFFF4F6F8,MUT=0xFF8E9AA8,GREEN=0xFF10B981;
  SharedPreferences prefs; TextView status,readyPill,fileTxt,progressTxt,logTxt,historyTxt,step1,step2,step3;
  EditText zhText,kmText; VideoView video; View playOverlay,coverBox; TextView subOverlay,wmOverlay; FrameLayout videoFrame,videoBox; int videoW=16,videoH=9;
- LinearLayout pisethCard,sreymomCard,overlayBar; TextView overlayHint; View overlayHandle; Switch soundSw,vibrateSw; UpdateManager updateMgr; EditText updateUrlEdit;
+ LinearLayout pisethCard,sreymomCard,overlayBar; TextView overlayHint; View overlayHandle; Switch soundSw,vibrateSw; UpdateManager updateMgr; EditText updateUrlEdit; TextView updateStatusTxt;
  // Live-preview overlay editor: normalized x,y,w,h (exact % of video) shared preview=export.
  static final int OV_COVER=0,OV_SUB=1,OV_WM=2;
  float[][] ovGeom={{.04f,.84f,.92f,.13f},{.04f,.66f,.92f,.16f},{.03f,.025f,.45f,.07f}};
@@ -42,7 +42,6 @@ public class MainActivity extends Activity {
    long remain=elapsed*(100-pct)/Math.max(1,pct);
    eta=" · elapsed "+fmtClock(elapsed)+" · ETA "+fmtClock(remain);}
   final String etaF=eta;
-  if(working){JobService.update(pct,m);saveJobCheckpoint(pct,m);}
   ui(()->{if(bar!=null)bar.setProgress(pct);if(progressTxt!=null)progressTxt.setText("Progress: "+pct+"%  "+m+etaF);if(status!=null)status.setText(m);});}
  static String fmtClock(long ms){long sec=Math.max(0,ms/1000);
   return sec>=3600?String.format(Locale.US,"%d:%02d:%02d",sec/3600,(sec/60)%60,sec%60)
@@ -554,16 +553,18 @@ public class MainActivity extends Activity {
   updateMgr=new UpdateManager(this,prefs,new UpdateManager.Host(){
    public void log(String m){MainActivity.this.log(m);}
    public void toast(String m){MainActivity.this.toast(m);}
-   public boolean busy(){return working;}});
+   public boolean busy(){return working;}
+   public void status(String m){ui(()->{if(updateStatusTxt!=null)updateStatusTxt.setText(m);});}});
   sreymom=prefs.getBoolean("sreymom",false);naturalVoice=prefs.getBoolean("natural_voice",true);renderMode=prefs.getInt("render_mode",3);
   if(!prefs.getBoolean("v31_auto_migrated",false)){renderMode=3;
    prefs.edit().putInt("render_mode",3).putBoolean("v31_auto_migrated",true).apply();}
   buildUi();
   tts=new TextToSpeech(this,s->{ttsReady=s==TextToSpeech.SUCCESS;if(ttsReady){int r=tts.setLanguage(new Locale("km","KH"));ttsReady=ttsReady&&(r!=TextToSpeech.LANG_MISSING_DATA&&r!=TextToSpeech.LANG_NOT_SUPPORTED);}});
   if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
-  handler.postDelayed(()->{if(updateMgr!=null)updateMgr.checkOnLaunch();},1500);
+  if(updateMgr!=null)updateMgr.checkOnLaunch(); // v3.5: immediate on first open, no 1.5s delay / no throttle
  }
- protected void onResume(){super.onResume();if(updateMgr!=null)updateMgr.onResume();}
+ protected void onResume(){super.onResume();if(updateMgr!=null)updateMgr.onResume();syncJobState();}
+ protected void onPause(){super.onPause();if(updateMgr!=null)updateMgr.onPause();}
  public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);
   if(zhText!=null)prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).putString("log_save",logTxt.getText().toString()).apply();
   buildUi();
@@ -580,7 +581,7 @@ public class MainActivity extends Activity {
   LinearLayout head=new LinearLayout(this);head.setOrientation(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
   TextView n=tv("N",28,Color.WHITE,true);n.setGravity(Gravity.CENTER);n.setBackground(grad());n.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));head.addView(n);
   LinearLayout ht=new LinearLayout(this);ht.setOrientation(LinearLayout.VERTICAL);ht.setPadding(dp(12),0,0,0);
-  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.4 ANDROID FULL",13,MUT,false));
+  ht.addView(tv("NPRO Dub",24,TXT,true));ht.addView(tv("Chinese → Khmer  ·  v3.6 ANDROID FULL",13,MUT,false));
   head.addView(ht,new LinearLayout.LayoutParams(0,-2,1));
   readyPill=tv("● READY",14,GREEN,true);readyPill.setPadding(dp(14),dp(8),dp(14),dp(8));readyPill.setBackground(gd(0xFF0E2A20,24,0xFF14532D));head.addView(readyPill);root.addView(head);
   // steps
@@ -717,9 +718,8 @@ public class MainActivity extends Activity {
   Button testSound=bigBtn("▶  TEST DONE SOUND",false);
   testSound.setOnClickListener(v->{playDoneAlert(true);log("Test done sound (100% alert).");});pc.addView(testSound);
   dlBtn=bigBtn("⬇  SAVE KHMER MP4 TO DOWNLOADS",false);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);dlBtn.setOnClickListener(v->saveResult());pc.addView(dlBtn);
-  Button cancel=bigBtn("■  STOP",false);cancel.setOnClickListener(v->{cancelFlag=true;
-   java.util.concurrent.ExecutorService pool=activePool;if(pool!=null)pool.shutdownNow();
-   log("Stopping… checkpoints kept (listen/script/translate/voice/render stage), temp parts cleaned.");});pc.addView(cancel);
+  Button cancel=bigBtn("■  STOP",false);cancel.setOnClickListener(v->{JobService.cancel(this);
+   log("Stopping service job… checkpoints kept, tap RESUME to continue.");});pc.addView(cancel);
   // script card
   LinearLayout ph=card(colB);ph.addView(tv("🎙  CHINESE SCRIPT",17,TXT,true));
   ph.addView(tv("Auto-filled by ONE-CLICK listen. Edit if needed, tap MIC, or paste lines. Optional time per line: 00:05 你好…  No time = auto spread over video.",13,MUT,false));
@@ -736,7 +736,8 @@ public class MainActivity extends Activity {
   Button srt=bigBtn("⬇  EXPORT SRT",false);srt.setOnClickListener(v->exportSrt());ph.addView(srt);
   // realtime in-app update
   LinearLayout up=card(colB);up.addView(tv("🚀  APP UPDATE — REALTIME",17,TXT,true));
-  up.addView(tv("Current v3.4 (16). Every check reads BOTH version.json + GitHub Releases and picks the highest — stale version.json can no longer hide a new Release. Launch auto-check max every 10 min; CHECK UPDATE NOW always realtime. Popup only when newer; download + install directly in app.",13,MUT,false));
+  up.addView(tv("Current v3.6 (18). Auto-checks IMMEDIATELY every time you open / return to the app — no waiting, no throttle. Reads BOTH version.json + GitHub Releases, picks highest, popup only when newer. Later/Skip hide only that version; CHECK UPDATE NOW always shows it.",13,MUT,false));
+  updateStatusTxt=tv(prefs.getString("update_status","Update status: checking on open…"),13,GREEN,true);up.addView(updateStatusTxt);
   Button checkUp=bigBtn("🔄  CHECK UPDATE NOW",true);
   checkUp.setOnClickListener(v->{if(updateMgr!=null)updateMgr.check(true);});up.addView(checkUp);
   up.addView(tv("Update source (version.json URL) — empty = GitHub default",13,TXT,true));
@@ -753,7 +754,7 @@ public class MainActivity extends Activity {
   up.addView(ur);
   // history + log
   LinearLayout hi=card(colB);hi.addView(tv("🕘  HISTORY / DOWNLOADS",17,TXT,true));historyTxt=tv(prefs.getString("history","No downloads yet."),13,MUT,false);hi.addView(historyTxt);
-  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.4 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
+  LinearLayout lg=card(colB);lg.addView(tv("Log",15,TXT,true));logTxt=tv("v3.6 ANDROID FULL ready — no PC.",12,MUT,false);logTxt.setMaxLines(14);logTxt.setEllipsize(android.text.TextUtils.TruncateAt.START);lg.addView(logTxt);
   // responsive assembly: phone centered max-width, tablet portrait wider, tablet landscape two-pane
   if(twoPane){
    LinearLayout panes=new LinearLayout(this);panes.setOrientation(LinearLayout.HORIZONTAL);
@@ -786,7 +787,7 @@ public class MainActivity extends Activity {
     if(low.startsWith("error:")||low.contains("<!doctype")||low.contains("<html")||low.contains("no script bro"))continue;
     if(keep.length()>0)keep.append("\n");keep.append(shortErr(ln));}
    if(keep.length()>0)logTxt.setText(keep.toString());}
-  refreshEditor();refreshStaleState();restorePendingJob();
+  refreshEditor();refreshStaleState();restorePendingJob();syncJobState();
  }
 
  // ---- v3.4 background job checkpoint (survive leave-app / screen off / kill) ----
@@ -800,8 +801,51 @@ public class MainActivity extends Activity {
    .putBoolean("sreymom",sreymom).putBoolean("natural_voice",naturalVoice)
    .putInt("render_mode",renderMode).apply();}catch(Exception ignored){}}
  void clearJobCheckpoint(){prefs.edit().putBoolean("job_pending",false).remove("job_stage").apply();}
+
+ // v3.6: Activity is only a viewer. JobService owns pipeline; sync UI from it/prefs.
+ JobService.Listener jobListener=new JobService.Listener(){
+  public void onProgress(int pct,String stage){working=true;jobStartAt=JobService.startedAt;
+   showProgress(pct,stage);ui(()->{if(oneClick!=null){oneClick.setEnabled(false);oneClick.setAlpha(.5f);}});}
+  public void onLog(String m){log(m);}
+  public void onDone(String savedName){working=false;
+   String path=prefs.getString("last_out_path","");
+   if(!path.isEmpty())lastOut=new File(path);
+   ui(()->{bar.setProgress(100);progressTxt.setText("Progress: 100% DONE ✅");
+    status.setText("Done ✅ Saved Downloads/NPRO-Dub/"+savedName);
+    dlBtn.setEnabled(true);dlBtn.setAlpha(1f);
+    if(oneClick!=null){oneClick.setEnabled(true);oneClick.setAlpha(1f);
+     oneClick.setText("⇪  ONE-CLICK KHMER MP4");}
+    if(zhText!=null)zhText.setText(prefs.getString("zh_script",""));
+    if(kmText!=null)kmText.setText(prefs.getString("km_script",""));
+    if(historyTxt!=null)historyTxt.setText(prefs.getString("history",""));});
+   setStep(2);setReady("DONE ✅",GREEN);doneSound();
+   log("DONE 100% — saved Downloads/NPRO-Dub/"+savedName);}
+  public void onError(String m){working=false;
+   ui(()->{progressTxt.setText("Progress: — stopped");status.setText("❌ "+shortErr(m));
+    if(oneClick!=null){oneClick.setEnabled(true);oneClick.setAlpha(1f);
+     oneClick.setText("▶  RESUME DUB (checkpoint)");}
+    if(zhText!=null)zhText.setText(prefs.getString("zh_script",""));
+    if(kmText!=null)kmText.setText(prefs.getString("km_script",""));});
+   setReady("ERROR",RED);doneSoundErr();log("Error: "+shortErr(m));}};
+ void syncJobState(){
+  JobService.listener=jobListener;
+  if(JobService.running){working=true;jobStartAt=JobService.startedAt;
+   setReady("WORKING",RED);setStep(1);
+   showProgress(JobService.pct,JobService.stage);
+   ui(()->{if(oneClick!=null){oneClick.setEnabled(false);oneClick.setAlpha(.5f);}});
+   return;}
+  working=false;
+  if(prefs.getBoolean("job_done",false)){
+   String path=prefs.getString("last_out_path","");
+   if(!path.isEmpty()&&new File(path).exists())lastOut=new File(path);
+   if(lastOut!=null&&lastOut.exists()){
+    ui(()->{bar.setProgress(100);progressTxt.setText("Progress: 100% DONE ✅");
+     status.setText("Done ✅ Saved Downloads/NPRO-Dub/"+prefs.getString("job_saved_name",""));
+     dlBtn.setEnabled(true);dlBtn.setAlpha(1f);});
+    setReady("DONE ✅",GREEN);setStep(2);return;}}
+ }
  void restorePendingJob(){
-  if(working||!prefs.getBoolean("job_pending",false))return;
+  if(working||JobService.running||prefs.getBoolean("job_done",false)||!prefs.getBoolean("job_pending",false))return;
   String u=prefs.getString("job_uri","");if(u.isEmpty())return;
   try{videoUri=Uri.parse(u);videoName=prefs.getString("job_name","video.mp4");
    sreymom=prefs.getBoolean("sreymom",sreymom);naturalVoice=prefs.getBoolean("natural_voice",naturalVoice);
@@ -1163,100 +1207,32 @@ public class MainActivity extends Activity {
     .setPositiveButton("Continue smooth",(d,w)->phoneDub(true))
     .setNegativeButton("Pause",null).show();
    return;}
-  working=true;cancelFlag=false;doneAlertPlayed=false;errorAlertPlayed=false;jobStartAt=System.currentTimeMillis();setReady("WORKING",RED);setStep(1);clearError("Working bro — auto-listen → translate → voice → render. You can leave the app, job continues in background 🔔");
+  // v3.6: write immutable job request, hand ownership to JobService executor.
+  // No pipeline thread in Activity: leave app / screen off / rotate cannot stop it.
+  working=true;doneAlertPlayed=false;errorAlertPlayed=false;
+  setReady("WORKING",RED);setStep(1);
+  clearError("Working bro — background service owns the dub. Leave the app, it continues 🔔");
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)
    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
-  JobService.start(this);lastJobSaveAt=0;saveJobCheckpoint(3,"Starting dub (background service on)");
-  log("Background service ON — leave app / screen off, dub continues. Notification shows progress + STOP.");
+  saveLayers();
+  prefs.edit().putBoolean("job_pending",true).putBoolean("job_done",false)
+   .remove("job_error")
+   .putString("job_uri",videoUri!=null?videoUri.toString():"")
+   .putString("job_name",videoName)
+   .putString("zh_script",zhText.getText().toString())
+   .putString("km_script",kmText.getText().toString())
+   .putBoolean("sreymom",sreymom).putBoolean("natural_voice",naturalVoice)
+   .putInt("render_mode",renderMode)
+   .putBoolean("job_sfx",sfxSw!=null&&sfxSw.isChecked())
+   .putBoolean("job_cover",layerVisible(Layer.COVER))
+   .putBoolean("job_sub",layerVisible(Layer.SUB))
+   .putString("job_layers",Layer.listToJson(layers))
+   .putString("job_log","").apply();
+  JobService.listener=jobListener;
+  JobService.startJob(this);
+  log("Background service ON (v3.6) — pipeline runs in service, not Activity. Leave app / screen off, notification heartbeat every 2s + STOP.");
   ui(()->{oneClick.setEnabled(false);oneClick.setAlpha(.5f);dlBtn.setEnabled(false);dlBtn.setAlpha(.78f);});
-  prefs.edit().putString("zh_script",zhText.getText().toString()).putString("km_script",kmText.getText().toString()).apply();
-  new Thread(()->{try{
-   long durMs=probe.durMs;
-   pruneCaches(lastProfile);
-   ui(()->{bar.setProgress(3);progressTxt.setText("Progress: 3%  Auto-listen Chinese");status.setText("Listening Chinese from video on phone…");});
-   if(zhText.getText().toString().trim().isEmpty()&&kmText.getText().toString().trim().isEmpty()){
-    AsrEngine asr=new AsrEngine(this,new AsrEngine.Cb(){
-     public void progress(int pct,String stage){showProgress(Math.max(3,Math.min(45,pct)),stage);}
-     public boolean cancelled(){return cancelFlag;}});
-    asr.setPerformance(lastProfile);
-    File asrCk=new File(getCacheDir(),"asr_checkpoint.txt");
-    asr.setCheckpoint(asrCk,videoFingerprint(probe));
-    List<String> heard=asr.transcribe(videoUri,durMs);
-    String zhJoined=String.join("\n",heard);
-    prefs.edit().putString("zh_script",zhJoined).apply();
-    ui(()->zhText.setText(zhJoined));
-    clearError("Listened "+heard.size()+" Chinese lines ✅ Translating…");
-    log("Auto-listened "+heard.size()+" Chinese lines from video (on phone).");
-   }
-   ui(()->{bar.setProgress(48);progressTxt.setText("Progress: 48%  Translate ZH → KM");status.setText("Translating to Khmer…");});
-   List<RenderEngine.Line> lines=buildLines(durMs);
-   log(lines.size()+" Khmer lines, voice "+(sreymom?"Sreymom":"Piseth")+" "+voiceQuality()+" online (no install).");
-   java.util.Set<String> engines=java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-   // Voice prefetch: bounded 2 workers (never turbo), each own engine/state.
-   final long durMsFinal=durMs;
-   int vWorkers=lastProfile!=null?Math.max(1,Math.min(2,lastProfile.workers)):2;
-   java.util.concurrent.ExecutorService vpool=java.util.concurrent.Executors.newFixedThreadPool(vWorkers);
-   activePool=vpool;
-   List<java.util.concurrent.Future<?>> vfuts=new ArrayList<>();
-   List<Exception> verrors=Collections.synchronizedList(new ArrayList<>());
-   java.util.concurrent.atomic.AtomicInteger vdone=new java.util.concurrent.atomic.AtomicInteger();
-   java.util.concurrent.Semaphore vWindow=new java.util.concurrent.Semaphore(Math.max(4,vWorkers*4));
-   for(int i=0;i<lines.size();i++){
-    if(cancelFlag)throw new Exception("Cancelled — script checkpoint kept, tap ONE-CLICK to resume.");
-    vWindow.acquire();
-    final int idx=i;RenderEngine.Line l=lines.get(i);
-    vfuts.add(vpool.submit(()->{try{
-     if(cancelFlag)throw new Exception("Cancelled — script checkpoint kept, tap ONE-CLICK to resume.");
-     VoiceEngine ve=new VoiceEngine(this,m->log(m));
-     l.wav=ve.synth(l.km,sreymom,voiceQuality());engines.add(ve.lastEngine);
-     long slotEnd=(idx+1<lines.size()?lines.get(idx+1).startMs:(durMsFinal>0?durMsFinal:l.startMs+8000));
-     long target=Math.max(1200,slotEnd-l.startMs-150);
-     l.wav=ve.fitToSlot(l.wav,target);
-     if(!ve.lastFit.isEmpty())log("Line "+(idx+1)+" "+ve.lastFit+".");
-     int doneN=vdone.incrementAndGet();
-     showProgress(50+(int)(12.0*doneN/lines.size()),"Khmer voice "+doneN+"/"+lines.size()+" ("+(sreymom?"Sreymom":"Piseth")+" online x"+vWorkers+")");
-     return null;
-    }finally{vWindow.release();}}));
-   }
-   vpool.shutdown();
-   try{for(int i=0;i<vfuts.size();i++){
-    try{vfuts.get(i).get();}
-    catch(Exception ex){
-     Throwable cause=ex.getCause()!=null?ex.getCause():ex;
-     if(cancelFlag||String.valueOf(cause.getMessage()).contains("Cancelled"))throw new Exception("Cancelled — script checkpoint kept, tap ONE-CLICK to resume.");
-     verrors.add(cause instanceof Exception?(Exception)cause:new Exception(cause));
-     // Phone TTS fallback stays sequential/labelled below.
-     if(!ttsReady)throw (cause instanceof Exception?(Exception)cause:new Exception(cause));
-     RenderEngine.Line l=lines.get(i);
-     log("Line "+(i+1)+" online voice failed — phone TTS last fallback (labelled).");
-     File dir2=new File(getCacheDir(),"dub");dir2.mkdirs();File wav=new File(dir2,"line"+i+".wav");l.wav=wav;
-     tts.setLanguage(new Locale("km","KH"));tts.setPitch(sreymom?1.1f:0.85f);
-     final java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
-     tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
-      public void onStart(String id){}
-      public void onDone(String id){latch.countDown();}
-      public void onError(String id){latch.countDown();}});
-     Bundle params=new Bundle();params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID,"l"+i);
-     if(tts.synthesizeToFile(l.km,params,wav,"l"+i)!=TextToSpeech.SUCCESS)throw verrors.get(verrors.size()-1);
-     latch.await(60,java.util.concurrent.TimeUnit.SECONDS);
-     if(!wav.exists()||wav.length()<512)throw verrors.get(verrors.size()-1);
-     engines.add("phone TTS last fallback");
-    }
-   }
-   }finally{vpool.shutdownNow();if(activePool==vpool)activePool=null;}
-   log("Voice engine: "+String.join(", ",engines));
-   File dir=new File(getCacheDir(),"dub");dir.mkdirs();
-   RenderEngine eng=new RenderEngine(this,new RenderEngine.Cb(){
-    public void progress(int pct,String stage){showProgress(Math.max(62,Math.min(100,pct)),stage);}
-    public boolean cancelled(){return cancelFlag;}});
-   eng.setPerformance(lastProfile);
-   log("Render "+lastProfile.label()+" · streaming audio blocks · progress throttled · ETA on");
-   lastOut=eng.render(videoUri,lines,layerVisible(Layer.COVER),layerVisible(Layer.SUB),sfxSw.isChecked(),0.12f,dir,lastProfile.renderMode,overlayConfig());
-   log("Output probe: "+eng.lastProbe+" · frames in/out/drop "+eng.framesIn+"/"+eng.framesOut+"/"+eng.framesDropped);
-   ui(()->{bar.setProgress(100);progressTxt.setText("Progress: 100% DONE ✅");status.setText("Done on phone! Tap SAVE KHMER MP4.");dlBtn.setEnabled(true);dlBtn.setAlpha(1f);});
-   setStep(2);setReady("DONE ✅",GREEN);doneSound();notifyDone();clearJobCheckpoint();log("DONE 100% on phone — "+lastOut.getName()+" ("+(lastOut.length()/1048576)+" MB)");
-  }catch(Exception e){log("Error: "+shortErr(e));ui(()->{bar.setProgress(0);progressTxt.setText("Progress: — stopped");status.setText("❌ "+shortErr(e));});setReady("ERROR",RED);doneSoundErr();}
-  finally{working=false;jobStartAt=0;activePool=null;JobService.stop(this);ui(()->{oneClick.setEnabled(true);oneClick.setAlpha(1f);oneClick.setText("⇪  ONE-CLICK KHMER MP4");});}}).start();}
+ }
  void saveResult(){if(lastOut==null||!lastOut.exists()){toast("No finished video yet bro");return;}
   new Thread(()->{Uri dest=null;try{String name="NPRO-Khmer-"+System.currentTimeMillis()+".mp4";
    if(Build.VERSION.SDK_INT>=29){ContentValues v=new ContentValues();v.put(MediaStore.Downloads.DISPLAY_NAME,name);v.put(MediaStore.Downloads.MIME_TYPE,"video/mp4");v.put(MediaStore.Downloads.RELATIVE_PATH,"Download/NPRO-Dub");v.put(MediaStore.Downloads.IS_PENDING,1);dest=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);}
@@ -1321,5 +1297,5 @@ public class MainActivity extends Activity {
   if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new NotificationChannel("done","Dub done",NotificationManager.IMPORTANCE_HIGH));
   Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,"done"):new Notification.Builder(this);
   nm.notify(1,b.setSmallIcon(R.drawable.ic_launcher).setContentTitle("NPRO Dub DONE ✅").setContentText("Khmer MP4 ready — tap DOWNLOAD in app.").setAutoCancel(true).build());}catch(Exception ignored){}}
- protected void onDestroy(){if(tts!=null)tts.shutdown();super.onDestroy();}
+ protected void onDestroy(){if(JobService.listener==jobListener)JobService.listener=null;if(tts!=null)tts.shutdown();super.onDestroy();}
 }

@@ -17,7 +17,7 @@ public class VoiceEngine {
  static volatile long edgeDownUntil=0; static volatile boolean edgeDownLogged=false;
  static volatile long clockSkewMs=0; // DRM clock correction from server Date on 403 (edge-tts 7.4.3)
  public static final String NATURAL="natural",BALANCED="balanced";
- public VoiceEngine(Context c,Log l){ctx=c;log=l;}
+ public VoiceEngine(Context c,Log l){ctx=c.getApplicationContext();log=l;}
 
  public File synth(String text,boolean female)throws Exception{return synth(text,female,NATURAL,false);}
  public File synth(String text,boolean female,String quality)throws Exception{return synth(text,female,quality,false);}

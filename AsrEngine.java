@@ -21,7 +21,7 @@ public class AsrEngine {
  int chunkSamples=16000;File checkpointFile=null;String fingerprint="";
  public void setPerformance(PerfEngine.Profile pr){if(pr==null)return;threads=Math.max(1,Math.min(4,pr.asrThreads));chunkSamples=Math.max(4000,Math.min(16000,pr.asrChunkSamples));}
  public void setCheckpoint(File f,String fp){checkpointFile=f;fingerprint=fp==null?"":fp;}
- public AsrEngine(Context c,Cb cb){ctx=c;this.cb=cb;}
+ public AsrEngine(Context c,Cb cb){ctx=c.getApplicationContext();this.cb=cb;}
  File dir(){File d=new File(ctx.getFilesDir(),"asr-zh14m");d.mkdirs();return d;}
  public static boolean modelReady(Context c){
   File d=new File(c.getFilesDir(),"asr-zh14m");

@@ -30,7 +30,7 @@ public class RenderEngine {
  int mode=MODE_SMOOTH; long lastProgressAt=0;
  int capW=0,capH=0,fpsCap=30;double bitrateScale=1.0;String profileName="";
  public void setPerformance(PerfEngine.Profile pr){if(pr==null)return;capW=pr.maxW;capH=pr.maxH;fpsCap=Math.max(1,Math.min(30,pr.fpsCap));bitrateScale=pr.bitrateScale;profileName=pr.name;} int lastProgressPct=-1; String lastProgressStage="";
- public RenderEngine(Context c,Cb cb){ctx=c;this.cb=cb;}
+ public RenderEngine(Context c,Cb cb){ctx=c.getApplicationContext();this.cb=cb;}
  void prog(int pct,String stage){long now=System.currentTimeMillis();
   boolean stageChanged=!stage.equals(lastProgressStage);
   if(pct<100&&!stageChanged&&pct==lastProgressPct)return;
@@ -239,7 +239,7 @@ public class RenderEngine {
       EGLExt.eglPresentationTimeANDROID(gl.display,gl.surface,outPts*1000);
       EGL14.eglSwapBuffers(gl.display,gl.surface);
       framesOut++;lastFrameAt=System.currentTimeMillis();
-      if(durMs>0)prog(35+(int)(55*Math.min(1.0,(double)tMs/Math.max(1,durMs))),"Rendering video on phone");
+      if(durMs>0&&(framesOut%15==0))prog(35+(int)(55*Math.min(1.0,(double)tMs/Math.max(1,durMs))),"Rendering video "+String.format(Locale.US,"%d:%02d/%d:%02d",(tMs/1000)/60,(tMs/1000)%60,(durMs/1000)/60,(durMs/1000)%60)+" · frame "+framesOut+" (offscreen GL)");
      }
      if(eos){decEosSeen=true;
       if(!encEosSignalled){enc.signalEndOfInputStream();encEosSignalled=true;}}
@@ -574,14 +574,17 @@ public class RenderEngine {
 
  // ---------- GL ----------
  static class Gl{
-  EGLDisplay display;EGLContext context;EGLSurface surface;int texId,prog,overlayTex=-1;
+  EGLDisplay display;EGLContext context;EGLSurface surface,pbuffer;int texId,prog,overlayTex=-1;
   final float[] quad={-1,-1, 1,-1, -1,1, 1,1};
   final float[] matrix=new float[16];final int[] oneTex=new int[1];
   FloatBuffer posBuf,uvBuf;int aPos=-1,aUv=-1,uM=-1,uTex=-1,uOver=-1,uOverOn=-1,uBlurRect=-1,uBlurOn=-1,uTexel=-1;float[] blurRect=null;int viewW=1,viewH=1;
   Gl(Surface s,int w,int h){
    display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
    int[] ver=new int[2];EGL14.eglInitialize(display,ver,0,ver,1);
+   // v3.6 offscreen: config must support BOTH encoder window surface and
+   // EGL pbuffer, so GL never depends on a visible Activity surface.
    int[] cfgAttr={EGL14.EGL_RED_SIZE,8,EGL14.EGL_GREEN_SIZE,8,EGL14.EGL_BLUE_SIZE,8,EGL14.EGL_ALPHA_SIZE,8,
+    EGL14.EGL_SURFACE_TYPE,EGL14.EGL_WINDOW_BIT|EGL14.EGL_PBUFFER_BIT,
     EGL14.EGL_RENDERABLE_TYPE,EGL14.EGL_OPENGL_ES2_BIT,0x3142,1,EGL14.EGL_NONE};
    EGLConfig[] cfgs=new EGLConfig[1];int[] num=new int[1];
    EGL14.eglChooseConfig(display,cfgAttr,0,cfgs,0,1,num,0);
@@ -589,7 +592,11 @@ public class RenderEngine {
    context=EGL14.eglCreateContext(display,cfgs[0],EGL14.EGL_NO_CONTEXT,ctxAttr,0);
    int[] surfAttr={EGL14.EGL_NONE};
    surface=EGL14.eglCreateWindowSurface(display,cfgs[0],s,surfAttr,0);
-   EGL14.eglMakeCurrent(display,surface,surface,context);
+   int[] pbAttr={EGL14.EGL_WIDTH,1,EGL14.EGL_HEIGHT,1,EGL14.EGL_NONE};
+   pbuffer=EGL14.eglCreatePbufferSurface(display,cfgs[0],pbAttr,0);
+   // draw=encoder surface, read=offscreen pbuffer (background-safe)
+   if(pbuffer==null||pbuffer==EGL14.EGL_NO_SURFACE||!EGL14.eglMakeCurrent(display,surface,pbuffer,context))
+    EGL14.eglMakeCurrent(display,surface,surface,context);
    int[] tex=new int[1];GLES20.glGenTextures(1,tex,0);texId=tex[0];
    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,texId);
    GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
@@ -649,6 +656,7 @@ public class RenderEngine {
    try{oneTex[0]=texId;GLES20.glDeleteTextures(1,oneTex,0);}catch(Exception ignored){}
    try{if(prog!=0)GLES20.glDeleteProgram(prog);}catch(Exception ignored){}
    try{EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);}catch(Exception ignored){}
+   try{if(pbuffer!=null&&pbuffer!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,pbuffer);}catch(Exception ignored){}
    try{if(surface!=null&&surface!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,surface);}catch(Exception ignored){}
    try{if(context!=null&&context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context);}catch(Exception ignored){}
    try{if(display!=null&&display!=EGL14.EGL_NO_DISPLAY)EGL14.eglTerminate(display);}catch(Exception ignored){}}

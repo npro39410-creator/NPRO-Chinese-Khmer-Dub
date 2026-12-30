@@ -4,24 +4,27 @@ import android.net.Uri;import android.os.*;import android.provider.Settings;impo
 import org.json.*;import java.io.*;import java.net.*;import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;import java.util.*;
 
-// Realtime in-app update v3.3: EVERY check reads BOTH version.json AND
-// GitHub Releases latest, then picks the highest versionCode/tag. This fixes
-// the stale-version.json trap (old version.json equal/older than installed
-// used to hide a newer Release forever). Manual CHECK always runs; launch
-// auto-check is throttled to 10 min (GitHub API rate limit), never 6h.
+// Realtime in-app update v3.5: EVERY check reads BOTH version.json AND
+// GitHub Releases latest (3 network tries each), picks the highest.
+// v3.5 root fix: auto-check runs IMMEDIATELY on every cold launch and on
+// every return to the app (resume after pause) — the old 10-min throttle
+// + 1.5s delay meant first-open often showed nothing. No login exists;
+// first open checks by itself. Later/Skip suppress only that one version
+// (manual CHECK always bypasses; forceUpdate ignores them). Any
+// suppressed/deferred popup reason is shown in the visible update status.
 public class UpdateManager {
- public interface Host{void log(String s);void toast(String s);boolean busy();}
- public static final int CURRENT_CODE=16;
- public static final String CURRENT_NAME="3.4";
+ public interface Host{void log(String s);void toast(String s);boolean busy();void status(String s);}
+ public static final int CURRENT_CODE=17;
+ public static final String CURRENT_NAME="3.6";
  public static final String DEFAULT_VERSION_URL=
   "https://raw.githubusercontent.com/npro39410-creator/NPRO-Chinese-Khmer-Dub/main/version.json";
  public static final String RELEASES_URL=
   "https://api.github.com/repos/npro39410-creator/NPRO-Chinese-Khmer-Dub/releases/latest";
- static final long AUTO_THROTTLE_MS=10L*60*1000;   // launch auto-check at most every 10 min; manual always
  static final long LATER_SNOOZE_MS=24L*60*60*1000;   // Later = remind in 24h
  final Activity act;final SharedPreferences prefs;final Host host;
  final int curCode;final String curName; // real installed version, never stale constants
  volatile boolean downloading=false,cancelDownload=false,checking=false;
+ boolean resumed=false,wasPaused=false,popupShowing=false,launchChecked=false; Info pendingInfo=null; boolean pendingManual=false;
  File pendingApk=null;boolean awaitingInstallPermission=false;
 
  static class Info{int code=0;String name="",url="",changelog="",sha256="",source="";long size=0;boolean force=false;
@@ -38,25 +41,26 @@ public class UpdateManager {
  int dp(int v){return (int)(v*act.getResources().getDisplayMetrics().density);}
  String updateUrl(){String u=prefs.getString("update_url","").trim();return u.isEmpty()?DEFAULT_VERSION_URL:u;}
  boolean usingDefault(){return prefs.getString("update_url","").trim().isEmpty();}
+ void say(String m){host.log(m);host.status(m);prefs.edit().putString("update_status",m).apply();}
 
- public void checkOnLaunch(){
-  long last=prefs.getLong("update_last_check",0);
-  long ago=System.currentTimeMillis()-last;
-  if(last>0&&ago<AUTO_THROTTLE_MS){host.log("Update: installed v"+curName+" ("+curCode+") · auto-check throttled "+(ago/1000)+"s/600s — tap CHECK UPDATE NOW for realtime both-source check.");return;}
+ public void checkOnLaunch(){ // cold launch: immediate, NO throttle, NO delay
+  if(launchChecked)return;launchChecked=true;
+  say("Update: checking now on open (installed v"+curName+" ("+curCode+"))…");
   check(false);
  }
+ public void onPause(){resumed=false;wasPaused=true;}
  public void check(final boolean manual){
   if(checking){if(manual)host.toast("Checking update…");return;}
   checking=true;
   prefs.edit().putLong("update_last_check",System.currentTimeMillis()).apply();
-  host.log("Update check ("+(manual?"manual":"launch")+"): installed v"+curName+" ("+curCode+") · reading BOTH version.json + GitHub Releases latest…");
+  say("Update check ("+(manual?"manual":"auto on open")+"): installed v"+curName+" ("+curCode+") · reading BOTH version.json + GitHub Releases (3 tries each)…");
   new Thread(()->{
    // BOTH sources, in parallel, every time — never version.json-only.
    final Info[] box=new Info[2];final String[] errs=new String[2];
-   Thread t1=new Thread(()->{try{box[0]=fetchVersionJson(updateUrl());}catch(Exception e){errs[0]=shortMsg(e);}});
-   Thread t2=new Thread(()->{try{box[1]=fetchLatestRelease();}catch(Exception e){errs[1]=shortMsg(e);}});
+   Thread t1=new Thread(()->{try{box[0]=retry(()->fetchVersionJson(updateUrl()));}catch(Exception e){errs[0]=shortMsg(e);}});
+   Thread t2=new Thread(()->{try{box[1]=retry(()->fetchLatestRelease());}catch(Exception e){errs[1]=shortMsg(e);}});
    t1.start();t2.start();
-   try{t1.join(30000);t2.join(30000);}catch(InterruptedException ignored){}
+   try{t1.join(90000);t2.join(90000);}catch(InterruptedException ignored){}
    Info info=pickHighest(box[0],box[1]);
    String diag="installed v"+curName+" ("+curCode+")"
     +" · version.json="+(box[0]!=null?box[0].label():"ERROR "+errs[0])
@@ -67,29 +71,39 @@ public class UpdateManager {
    act.runOnUiThread(()->{checking=false;host.log("Update diag: "+fd);onResult(fi,fe,manual);});
   }).start();
  }
+ interface Fetch{Info run()throws Exception;}
+ Info retry(Fetch f)throws Exception{Exception last=null;
+  for(int attempt=1;attempt<=3;attempt++){try{return f.run();}
+   catch(Exception e){last=e;if(attempt<3){try{Thread.sleep(800L*attempt);}catch(InterruptedException ie){Thread.currentThread().interrupt();break;}}}}
+  throw last==null?new IOException("update fetch failed"):last;}
  void onResult(Info info,String err,boolean manual){
   if(info==null){
-   host.log("Update check failed: "+(err==null?"no update info":err));
+   say("Update check failed after 3 tries: "+(err==null?"no update info":err)+" — reopen app or tap CHECK UPDATE NOW to retry.");
    if(manual)host.toast("Update check failed bro — check internet / update URL.");
    return;
   }
   if(!isNewer(info)){
-   host.log("Update: up to date — installed v"+curName+" ("+curCode+") · latest "+info.label()+". No popup (correct).");
+   say("Update: up to date ✅ installed v"+curName+" ("+curCode+") · latest "+info.label()+". No popup (correct).");
    if(manual)host.toast("✅ Up to date — installed v"+curName+" · latest v"+info.name+" ("+info.source+")");
    return; // no popup when latest
   }
   // A version newer than the one skipped/snoozed must popup again: clear stale skip/snooze.
   String skipped=prefs.getString("update_skipped",""),snoozed=prefs.getString("update_snooze_key","");
-  if((!skipped.isEmpty()&&!skipped.equals(info.key()))||(!snoozed.isEmpty()&&!snoozed.equals(info.key()))){
-   prefs.edit().remove("update_skipped").remove("update_snooze_key").remove("update_snooze_until").apply();
-   host.log("Update: "+info.label()+" is newer than skipped/snoozed ("+skipped+"/"+snoozed+") — skip/snooze cleared.");
-  }
-  if(!manual){
-   if(info.key().equals(prefs.getString("update_skipped",""))){host.log("Update "+info.label()+" skipped by you — CHECK UPDATE NOW still shows it.");return;}
+  SharedPreferences.Editor ed=prefs.edit();boolean cleared=false;
+  if(!skipped.isEmpty()&&!skipped.equals(info.key())){ed.remove("update_skipped");cleared=true;}
+  if(!snoozed.isEmpty()&&!snoozed.equals(info.key())){ed.remove("update_snooze_key").remove("update_snooze_until");cleared=true;}
+  if(cleared){ed.apply();host.log("Update: "+info.label()+" is a different version than skipped/snoozed — old Later/Skip cleared, popup shows.");}
+  if(!manual&&!info.force){
+   if(info.key().equals(prefs.getString("update_skipped",""))){say("Update "+info.label()+" available but popup hidden: you tapped Skip for THIS version. CHECK UPDATE NOW shows it.");return;}
    if(System.currentTimeMillis()<prefs.getLong("update_snooze_until",0)
-      &&info.key().equals(prefs.getString("update_snooze_key",""))){host.log("Update "+info.label()+" snoozed (Later) — CHECK UPDATE NOW still shows it.");return;}
-   if(host.busy()){host.log("Update "+info.label()+" available — popup after job (or tap CHECK UPDATE NOW).");return;}
+      &&info.key().equals(prefs.getString("update_snooze_key",""))){say("Update "+info.label()+" available but popup hidden: Later (24h) for THIS version. CHECK UPDATE NOW shows it now.");return;}
   }
+  if(popupShowing){say("Update "+info.label()+" available — popup already open.");return;}
+  if(!resumed||act.isFinishing()||act.isDestroyed()){
+   pendingInfo=info;pendingManual=manual;
+   say("Update "+info.label()+" available — popup shows when app is in front.");return;}
+  if(host.busy()&&!manual){pendingInfo=info;pendingManual=false;
+   say("Update "+info.label()+" available — popup after dub job finishes (or tap CHECK UPDATE NOW).");return;}
   showPopup(info);
  }
  boolean isNewer(Info i){
@@ -212,18 +226,19 @@ public class UpdateManager {
    later.setOnClickListener(v->{
     prefs.edit().putLong("update_snooze_until",System.currentTimeMillis()+LATER_SNOOZE_MS)
      .putString("update_snooze_key",info.key()).apply();
-    host.log("Update v"+info.name+": Later — remind in 24h.");dlg[0].dismiss();});
+    say("Update v"+info.name+": Later — popup hidden 24h for this version only. CHECK UPDATE NOW shows it.");dlg[0].dismiss();});
    box.addView(later);
    Button skip=btn("Skip this version",false);
    skip.setOnClickListener(v->{
     prefs.edit().putString("update_skipped",info.key()).apply();
-    host.log("Update v"+info.name+" skipped. CHECK UPDATE still shows it.");dlg[0].dismiss();});
+    say("Update v"+info.name+" skipped — this version only. CHECK UPDATE NOW still shows it.");dlg[0].dismiss();});
    box.addView(skip);
   }
   dlg[0]=new AlertDialog.Builder(act).setView(box).setCancelable(!info.force).create();
+  dlg[0].setOnDismissListener(d->{popupShowing=false;});popupShowing=true;
   if(dlg[0].getWindow()!=null)dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
   dlg[0].show();
-  host.log("Update popup: installed v"+curName+" ("+curCode+") → "+info.label()+" ("+mb(info.size)+")");
+  say("Update popup shown: installed v"+curName+" ("+curCode+") → "+info.label()+" ("+mb(info.size)+")");
  }
 
  void download(final Info info){
@@ -304,10 +319,16 @@ public class UpdateManager {
   throw new IOException("too many redirects");
  }
  public void onResume(){
+  resumed=true;
   if(awaitingInstallPermission&&pendingApk!=null&&pendingApk.exists()
      &&Build.VERSION.SDK_INT>=26&&act.getPackageManager().canRequestPackageInstalls()){
-   awaitingInstallPermission=false;installPending();
+   awaitingInstallPermission=false;installPending();wasPaused=false;return;
   }
+  if(pendingInfo!=null&&!popupShowing&&!host.busy()){
+   Info p=pendingInfo;boolean m=pendingManual;pendingInfo=null;wasPaused=false;onResult(p,null,m);return;
+  }
+  if(wasPaused){wasPaused=false; // returned to app: realtime check again, no throttle
+   if(!checking&&!popupShowing&&!downloading)check(false);}
  }
  void installPending(){
   if(pendingApk==null||!pendingApk.exists()){host.toast("APK file missing — download again bro.");return;}
